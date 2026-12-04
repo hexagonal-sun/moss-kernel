@@ -1,9 +1,10 @@
 //! Page table walking and per-entry modification.
 use crate::{
+    arch::x86_64::memory::pg_tables::X86PgTableRoot,
     error::{MapError, Result},
     memory::{
         PAGE_SIZE,
-        address::{Address, TPA, VA},
+        address::{Address, Physical, TPA, VA},
         paging::{
             NullTlbInvalidator, PaMapper, PageAllocator, PageTableEntry, PageTableMapper,
             PagingContext, PgTable, PgTableArray, TLBInvalidator, TableMapper,
@@ -19,28 +20,39 @@ use crate::{
 
 use super::{
     pg_descriptors::PTE,
-    pg_tables::{PDPTable, PML4Table, PTable},
+    pg_tables::{NestedPML4Table, PDPTable, PML4Table, PTable},
 };
 
-impl RecursiveWalker<PTE> for PML4Table {
-    fn walk_with_allocator<F, PM, A, I>(
-        table_pa: TPA<PgTableArray<Self>>,
-        region: VirtMemoryRegion,
-        ctx: &mut WalkContext<PM, I>,
-        allocator: &mut A,
-        operation: &mut WalkOperation<F>,
-    ) -> Result<()>
-    where
-        PM: PageTableMapper,
-        I: TLBInvalidator,
-        A: PageAllocator,
-        F: FnMut(VA, PTE) -> PTE,
-    {
-        walk_table_level(table_pa, region, ctx, allocator, operation, |_| {
-            Err(MapError::InvalidDescriptor.into())
-        })
-    }
+// A generic `impl<T: X86PgTableRoot>` would conflict with the blanket
+// `RecursiveWalker` impl in `paging::walk`, so implement each root concretely.
+macro_rules! impl_root_walker {
+    ($($root:ty),+ $(,)?) => {
+        $(
+            impl RecursiveWalker<PTE> for $root {
+                fn walk_with_allocator<F, PM, A, I>(
+                    table_pa: TPA<PgTableArray<Self>>,
+                    region: VirtMemoryRegion,
+                    ctx: &mut WalkContext<PM, I>,
+                    allocator: &mut A,
+                    operation: &mut WalkOperation<F>,
+                ) -> Result<()>
+                where
+                    PM: PageTableMapper,
+                    I: TLBInvalidator,
+                    A: PageAllocator,
+                    F: FnMut(VA, PTE) -> PTE,
+                {
+                    // PML4 entries can't map pages directly.
+                    walk_table_level(table_pa, region, ctx, allocator, operation, |_| {
+                        Err(MapError::InvalidDescriptor.into())
+                    })
+                }
+            }
+        )+
+    };
 }
+
+impl_root_walker!(PML4Table, NestedPML4Table);
 
 impl RecursiveWalker<PTE> for PTable {
     fn walk_with_allocator<F, PM, A, I>(
@@ -89,9 +101,9 @@ impl RecursiveWalker<PTE> for PTable {
 /// - `MapError::VirtNotAligned`: The provided `region` is not page-aligned.
 /// - `MapError::NotL3Mapped`: Part of the `region` is covered by a larger
 ///   block mapping (1GiB or 2MiB), which cannot be modified at the L3 level.
-pub fn walk_and_modify_region<F, PM, I>(
-    pml4_table: TPA<PgTableArray<PML4Table>>,
-    region: VirtMemoryRegion,
+pub fn walk_and_modify_region<F, PM, I, R, M>(
+    pml4_table: Address<M::TransTyp, PgTableArray<R>>,
+    region: MemoryRegion<M>,
     ctx: &mut WalkContext<PM, I>,
     mut modifier: F, // Pass closure as a mutable ref to be used across recursive calls
 ) -> Result<()>
@@ -99,6 +111,8 @@ where
     PM: PageTableMapper,
     I: TLBInvalidator,
     F: FnMut(VA, PTE) -> PTE,
+    M: Translatable<TransTyp = Physical>,
+    R: X86PgTableRoot<M>,
 {
     if !region.is_page_aligned() {
         Err(MapError::VirtNotAligned)?;
@@ -108,7 +122,14 @@ where
         return Ok(()); // Nothing to do for an empty region.
     }
 
-    PML4Table::walk(pml4_table, region, ctx, &mut modifier)
+    // SAFETY: For the purposes of page table walking casting between address
+    // spaces is safe.
+    R::walk(
+        pml4_table,
+        unsafe { region.cast_mem_kind() },
+        ctx,
+        &mut modifier,
+    )
 }
 
 /// Removes mappings in a page-aligned region, leaving surrounding mappings intact.
@@ -123,16 +144,27 @@ where
 ///
 /// Returns `MapError::VirtNotAligned` for an unaligned start or length, and
 /// `KernelError::InvalidValue` if the exclusive end overflows.
-pub fn punch_hole<A: PageAllocator, PM: PageTableMapper, I: TLBInvalidator>(
-    pml4_table: TPA<PgTableArray<PML4Table>>,
-    region: VirtMemoryRegion,
+pub fn punch_hole<A, PM, I, R, M>(
+    pml4_table: Address<M::TransTyp, PgTableArray<R>>,
+    region: MemoryRegion<M>,
     ctx: &mut PagingContext<A, PM, I>,
-) -> Result<()> {
+) -> Result<()>
+where
+    A: PageAllocator,
+    PM: PageTableMapper,
+    I: TLBInvalidator,
+    M: Translatable<TransTyp = Physical>,
+    R: X86PgTableRoot<M>,
+{
+    // SAFETY: For the purposes of page table walking casting between address
+    // spaces is safe.
+    let region = unsafe { region.cast_mem_kind() };
+
     validate_allocating_region(region)?;
     if region.size() == 0 {
         return Ok(());
     }
-    PML4Table::walk_with_allocator(
+    R::walk_with_allocator(
         pml4_table,
         region,
         &mut WalkContext {
@@ -145,11 +177,16 @@ pub fn punch_hole<A: PageAllocator, PM: PageTableMapper, I: TLBInvalidator>(
 }
 
 /// Obtain the PTE that mapps the VA into the current address space.
-pub fn get_pte<PM: PageTableMapper>(
-    pml4_table: TPA<PgTableArray<PML4Table>>,
-    va: VA,
+pub fn get_pte<PM, M, R>(
+    pml4_table: Address<M::TransTyp, PgTableArray<R>>,
+    src_addr: Address<M, ()>,
     mapper: &mut PM,
-) -> Result<Option<PTE>> {
+) -> Result<Option<PTE>>
+where
+    PM: PageTableMapper,
+    M: Translatable<TransTyp = Physical>,
+    R: X86PgTableRoot<M>,
+{
     let mut descriptor = None;
 
     let mut walk_ctx = WalkContext {
@@ -160,7 +197,7 @@ pub fn get_pte<PM: PageTableMapper>(
 
     walk_and_modify_region(
         pml4_table,
-        VirtMemoryRegion::new(va.page_aligned(), PAGE_SIZE),
+        MemoryRegion::new(src_addr.page_aligned(), PAGE_SIZE),
         &mut walk_ctx,
         |_, pte| {
             descriptor = Some(pte);
@@ -171,34 +208,45 @@ pub fn get_pte<PM: PageTableMapper>(
     Ok(descriptor)
 }
 
-impl Translator for PML4Table {
-    fn translate<M: Translatable, PM: PageTableMapper<M::Phys>, I: TLBInvalidator>(
-        table_pa: Address<M::Phys, PgTableArray<PML4Table>>,
-        va: Address<M, ()>,
-        ctx: &mut WalkContext<PM, I>,
-    ) -> crate::error::Result<Option<(Address<M::Phys, ()>, usize, PtePermissions)>> {
-        let desc = unsafe {
-            ctx.mapper.with_page_table(table_pa, |pgtable| {
-                Self::from_ptr(pgtable).get_desc(VA::from_value(va.value()))
-            })?
-        };
-        match desc.next_table_address() {
-            Some(next_pa) => {
-                let next_pa = Address::from_value(next_pa.value());
-                PDPTable::translate(next_pa, va, ctx)
+// As with `impl_root_walker!`, a generic impl over `X86PgTableRoot` would
+// conflict with the blanket `Translator` impl in `paging::walk`.
+macro_rules! impl_root_translator {
+    ($($root:ty),+ $(,)?) => {
+        $(
+            impl Translator for $root {
+                fn translate<M: Translatable, PM: PageTableMapper<M::TransTyp>, I: TLBInvalidator>(
+                    table_pa: Address<M::TransTyp, PgTableArray<Self>>,
+                    va: Address<M, ()>,
+                    ctx: &mut WalkContext<PM, I>,
+                ) -> crate::error::Result<Option<(Address<M::TransTyp, ()>, usize, PtePermissions)>> {
+                    let desc = unsafe {
+                        ctx.mapper.with_page_table(table_pa, |pgtable| {
+                            Self::from_ptr(pgtable).get_desc(VA::from_value(va.value()))
+                        })?
+                    };
+                    // PML4 entries can't map pages directly.
+                    match desc.next_table_address() {
+                        Some(next_pa) => {
+                            let next_pa = Address::from_value(next_pa.value());
+                            PDPTable::translate(next_pa, va, ctx)
+                        }
+                        None if desc.is_valid() => Err(MapError::InvalidDescriptor.into()),
+                        None => Ok(None),
+                    }
+                }
             }
-            None if desc.is_valid() => Err(MapError::InvalidDescriptor.into()),
-            None => Ok(None),
-        }
-    }
+        )+
+    };
 }
 
+impl_root_translator!(PML4Table, NestedPML4Table);
+
 impl Translator for PTable {
-    fn translate<M: Translatable, PM: PageTableMapper<M::Phys>, I: TLBInvalidator>(
-        table_pa: Address<M::Phys, PgTableArray<PTable>>,
+    fn translate<M: Translatable, PM: PageTableMapper<M::TransTyp>, I: TLBInvalidator>(
+        table_pa: Address<M::TransTyp, PgTableArray<PTable>>,
         va: Address<M, ()>,
         ctx: &mut WalkContext<PM, I>,
-    ) -> crate::error::Result<Option<(Address<M::Phys, ()>, usize, PtePermissions)>> {
+    ) -> crate::error::Result<Option<(Address<M::TransTyp, ()>, usize, PtePermissions)>> {
         let desc = unsafe {
             ctx.mapper.with_page_table(table_pa, |pgtable| {
                 Self::from_ptr(pgtable).get_desc(VA::from_value(va.value()))
@@ -223,18 +271,18 @@ impl Translator for PTable {
 pub type TranslationResult<K> = (MemoryRegion<K>, usize, PtePermissions);
 
 /// Translates the VA into a physical region plus an offset and permissions.
-pub fn translate<M: Translatable, PM: PageTableMapper<M::Phys>>(
-    pml4_table: Address<M::Phys, PgTableArray<PML4Table>>,
+pub fn translate<M: Translatable, PM: PageTableMapper<M::TransTyp>, R: X86PgTableRoot<M>>(
+    pml4_table: Address<M::TransTyp, PgTableArray<R>>,
     va: Address<M, ()>,
     mapper: &mut PM,
-) -> Result<Option<TranslationResult<M::Phys>>> {
+) -> Result<Option<TranslationResult<M::TransTyp>>> {
     let mut walk_ctx = WalkContext {
         mapper,
         // Safe to not invalidate the TLB, as we are not modifying any PTEs.
         invalidator: &NullTlbInvalidator {},
     };
 
-    if let Some((pa, blk_sz, perms)) = PML4Table::translate(pml4_table, va, &mut walk_ctx)? {
+    if let Some((pa, blk_sz, perms)) = R::translate(pml4_table, va, &mut walk_ctx)? {
         debug_assert!(blk_sz.is_power_of_two());
 
         let offset = va.value() & (blk_sz - 1);

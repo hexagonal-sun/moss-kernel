@@ -15,16 +15,20 @@ use super::{
 
 /// A virtual address kind that can be translated through page tables.
 pub trait Translatable: MemKind {
-    /// The physical-side kind this translates into.
-    type Phys: MemKind;
+    /// The memory kind this translates into.
+    type TransTyp: MemKind;
 }
 
 impl Translatable for Virtual {
-    type Phys = Physical;
+    type TransTyp = Physical;
 }
 
 impl Translatable for GuestVirtual {
-    type Phys = GuestPhysical;
+    type TransTyp = GuestPhysical;
+}
+
+impl Translatable for GuestPhysical {
+    type TransTyp = Physical;
 }
 
 /// A collection of context required to modify page tables.
@@ -266,11 +270,11 @@ where
 pub(crate) type TranslatorResult<P> = (Address<P, ()>, usize, PtePermissions);
 
 pub(crate) trait Translator: PgTable + Sized {
-    fn translate<M: Translatable, PM: PageTableMapper<M::Phys>, I: TLBInvalidator>(
-        table_pa: Address<M::Phys, PgTableArray<Self>>,
+    fn translate<M: Translatable, PM: PageTableMapper<M::TransTyp>, I: TLBInvalidator>(
+        table_pa: Address<M::TransTyp, PgTableArray<Self>>,
         va: Address<M, ()>,
         ctx: &mut WalkContext<PM, I>,
-    ) -> crate::error::Result<Option<TranslatorResult<M::Phys>>>;
+    ) -> crate::error::Result<Option<TranslatorResult<M::TransTyp>>>;
 }
 
 impl<T> Translator for T
@@ -279,11 +283,11 @@ where
     T::Descriptor: PaMapper,
     <T::Descriptor as TableMapper>::NextLevel: Translator,
 {
-    fn translate<M: Translatable, PM: PageTableMapper<M::Phys>, I: TLBInvalidator>(
-        table_pa: Address<M::Phys, PgTableArray<T>>,
+    fn translate<M: Translatable, PM: PageTableMapper<M::TransTyp>, I: TLBInvalidator>(
+        table_pa: Address<M::TransTyp, PgTableArray<T>>,
         va: Address<M, ()>,
         ctx: &mut WalkContext<PM, I>,
-    ) -> crate::error::Result<Option<(Address<M::Phys, ()>, usize, PtePermissions)>> {
+    ) -> crate::error::Result<Option<(Address<M::TransTyp, ()>, usize, PtePermissions)>> {
         let desc = unsafe {
             ctx.mapper.with_page_table(table_pa, |pgtable| {
                 // Re-tag to a normal VA here. This is safe since `get_desc()`

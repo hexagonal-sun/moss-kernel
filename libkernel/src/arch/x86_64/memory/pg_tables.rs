@@ -5,13 +5,14 @@ use crate::{
     error::{MapError, Result},
     memory::{
         PAGE_SIZE,
-        address::{TPA, TVA, VA},
+        address::{Address, GuestPhysical, GuestVirtual, MemKind, Physical, TPA, TVA, VA, Virtual},
         paging::{
             NullTlbInvalidator, PaMapper, PageAllocator, PageTableEntry, PageTableMapper,
             PagingContext, PgTable, PgTableArray, TLBInvalidator, TableMapper, TableMapperTable,
             permissions::PtePermissions,
+            walk::{RecursiveWalker, Translatable, Translator},
         },
-        region::{PhysMemoryRegion, VirtMemoryRegion},
+        region::{MemoryRegion, PhysMemoryRegion},
     },
 };
 
@@ -57,11 +58,40 @@ macro_rules! impl_pgtable {
     };
 }
 
+/// A trait for types that can represent the root of an x86_64 page table
+/// hierarchy.
+#[allow(private_bounds)] // sealed: only libkernel's PML4 roots implement this
+pub trait X86PgTableRoot<M: Translatable>:
+    TableMapperTable<Descriptor = PML4E> + RecursiveWalker<PTE> + Translator
+{
+    /// Whether this page table root requires addresses to be in cannonical
+    /// format.
+    const REQUIRES_CANONICAL_ADDRESS: bool;
+}
+
 impl_pgtable!(
     /// PML4 page table (512 GiB per entry).
     PML4Table,
     desc: PML4E
 );
+
+impl X86PgTableRoot<Virtual> for PML4Table {
+    const REQUIRES_CANONICAL_ADDRESS: bool = true;
+}
+
+impl X86PgTableRoot<GuestVirtual> for PML4Table {
+    const REQUIRES_CANONICAL_ADDRESS: bool = true;
+}
+
+impl_pgtable!(
+    /// Nested PML4 page table (512 GiB per entry).
+    NestedPML4Table,
+    desc: PML4E
+);
+
+impl X86PgTableRoot<GuestPhysical> for NestedPML4Table {
+    const REQUIRES_CANONICAL_ADDRESS: bool = false;
+}
 
 impl_pgtable!(
     /// PDP page table (1 GiB per entry).
@@ -79,13 +109,13 @@ impl_pgtable!(
 );
 
 /// Describes the attributes of a memory range to be mapped.
-pub struct MapAttributes {
+pub struct MapAttributes<SrcKind: MemKind = Virtual> {
     /// The contiguous physical memory region to be mapped. Must be
     /// page-aligned.
     pub phys: PhysMemoryRegion,
     /// The target virtual memory region. Must be page-aligned and have the same
     /// size as `phys`.
-    pub virt: VirtMemoryRegion,
+    pub virt: MemoryRegion<SrcKind>,
     /// The architecture-specific memory attributes for the mapping.
     pub mem_type: MemoryType,
     /// The access permissions (read/write/execute, user/kernel) for the
@@ -163,15 +193,17 @@ pub struct MapAttributes {
 /// 4. Memory Lifecycle: The caller is responsible for managing the lifecycle of
 ///    the physical memory described by `attrs.phys`. This function only creates
 ///    a *mapping* to the memory; it does not take ownership of it.
-pub fn map_range<PA, PM, I>(
-    pml4_table: TPA<PgTableArray<PML4Table>>,
-    mut attrs: MapAttributes,
+pub fn map_range<PA, PM, I, R, M>(
+    pml4_table: Address<M::TransTyp, PgTableArray<R>>,
+    mut attrs: MapAttributes<M>,
     ctx: &mut PagingContext<'_, PA, PM, I>,
 ) -> Result<()>
 where
     PA: PageAllocator,
     PM: PageTableMapper,
     I: TLBInvalidator,
+    M: Translatable<TransTyp = Physical>,
+    R: X86PgTableRoot<M>,
 {
     if attrs.phys.size() != attrs.virt.size() {
         Err(MapError::SizeMismatch)?;
@@ -192,12 +224,15 @@ where
     // x86_64 canonical address check: bits [63:48] must be a sign-extension of
     // bit 47. Check that here.
     let start = attrs.virt.start_address().value() as i64;
-    if (start << 16) >> 16 != start {
+
+    if R::REQUIRES_CANONICAL_ADDRESS && (start << 16) >> 16 != start {
         Err(MapError::NonCanonicalAddress)?;
     }
 
     while attrs.virt.size() > 0 {
-        let va = attrs.virt.start_address();
+        // SAFETY: For the implementing the logic of walking the page tables,
+        // the address space kind is irrelevant.
+        let va = unsafe { attrs.virt.start_address().cast_mem_kind() };
 
         let pdp = map_at_level(pml4_table, va, ctx)?;
         if let Some(pgs_mapped) = try_map_pa(pdp, va, attrs.phys, &attrs, ctx)? {
@@ -223,11 +258,11 @@ where
     Ok(())
 }
 
-fn try_map_pa<L, PA, PM, I>(
+fn try_map_pa<L, PA, PM, I, S>(
     table: TPA<PgTableArray<L>>,
     va: VA,
     phys_region: PhysMemoryRegion,
-    attrs: &MapAttributes,
+    attrs: &MapAttributes<S>,
     ctx: &mut PagingContext<'_, PA, PM, I>,
 ) -> Result<Option<usize>>
 where
@@ -235,6 +270,7 @@ where
     PA: PageAllocator,
     PM: PageTableMapper,
     I: TLBInvalidator,
+    S: MemKind,
 {
     if L::Descriptor::could_map(phys_region, va) {
         unsafe {
@@ -342,6 +378,7 @@ pub mod tests {
                 test::{MockPageAllocator, MockTLBInvalidator, PassthroughMapper},
                 walk::WalkContext,
             },
+            region::VirtMemoryRegion,
         },
     };
 
