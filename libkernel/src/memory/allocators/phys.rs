@@ -429,6 +429,14 @@ impl<CPU: CpuOps> FrameAllocator<CPU> {
         Self::finalize(inner, frame_list)
     }
 
+    /// Returns the size, in bytes, of memory required to managed the given
+    /// memory region.
+    pub fn metadata_size(region: PhysMemoryRegion) -> usize {
+        let total_pages = region.size() >> PAGE_SHIFT;
+
+        total_pages * size_of::<Frame>()
+    }
+
     // Allocates the frame metadata out of `smalloc`, builds the inner allocator
     // state for `managed_region`, and marks any reserved regions overlapping it
     // as `Kernel` frames. The caller is responsible for populating the free
@@ -439,7 +447,7 @@ impl<CPU: CpuOps> FrameAllocator<CPU> {
     ) -> (FrameAllocatorInner, FrameList) {
         let lowest_addr = managed_region.start_address();
         let total_pages = managed_region.size() >> PAGE_SHIFT;
-        let metadata_size = total_pages * size_of::<Frame>();
+        let metadata_size = Self::metadata_size(managed_region);
 
         let metadata_addr = smalloc
             .alloc(metadata_size, align_of::<Frame>())
