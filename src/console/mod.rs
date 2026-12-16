@@ -25,7 +25,7 @@ pub trait Console: Send + Sync {
     fn register_input_handler(&self, handler: Weak<dyn TtyInputHandler>);
 }
 
-static mut EARLY_BOOT_BUFFER: BufConsole = BufConsole::new();
+static mut EARLY_BOOT_BUFFER: BufConsole = BufConsole::EMPTY;
 
 /// Current console state.
 enum ConsoleState {

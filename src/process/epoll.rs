@@ -224,10 +224,10 @@ pub async fn sys_epoll_pwait(
             let mut ready = false;
             for (_watch_fd, event, file, poll_flags) in fds_to_poll.iter_mut() {
                 let poll_fut = file.poll(*poll_flags);
-                let mut pin_fut = Box::pin(poll_fut);
+                let mut pin_fut = pin!(poll_fut);
                 // First poll: get the inner future
                 if let Poll::Ready(inner_fut) = pin_fut.as_mut().poll(cx) {
-                    let mut inner_pin = Box::pin(inner_fut);
+                    let mut inner_pin = pin!(inner_fut);
                     // Second poll: actually poll the file readiness future with the context
                     if let Poll::Ready(Ok(revents)) = inner_pin.as_mut().poll(cx)
                         && (revents.intersects(*poll_flags) || !revents.is_empty())
