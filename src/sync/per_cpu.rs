@@ -4,7 +4,7 @@
 macro_rules! per_cpu_shared {
     ($vis:vis static $name:ident: $type:ty = $initializer:expr;) => {
         $vis static $name: libkernel::sync::per_cpu::PerCpu<$type, $crate::arch::ArchImpl> =
-            libkernel::sync::per_cpu::PerCpu::new($initializer);
+            libkernel::sync::per_cpu::PerCpu::new_deferred($initializer);
 
         paste::paste! {
         #[unsafe(no_mangle)]
@@ -24,7 +24,7 @@ macro_rules! per_cpu_private {
         $vis static $name: libkernel::sync::per_cpu::PerCpu<
             core::cell::RefCell<$type>,
             $crate::arch::ArchImpl,
-        > = libkernel::sync::per_cpu::PerCpu::new(|| {core::cell::RefCell::new($initializer())});
+        > = libkernel::sync::per_cpu::PerCpu::new_deferred(|| {core::cell::RefCell::new($initializer())});
 
         paste::paste! {
         #[unsafe(no_mangle)]
