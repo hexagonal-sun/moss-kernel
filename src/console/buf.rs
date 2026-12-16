@@ -9,12 +9,10 @@ pub(super) struct BufConsole {
 }
 
 impl BufConsole {
-    pub const fn new() -> Self {
-        Self {
-            data: [0; BUF_CONSOLE_SZ],
-            ptr: 0,
-        }
-    }
+    pub const EMPTY: Self = Self {
+        data: [0; BUF_CONSOLE_SZ],
+        ptr: 0,
+    };
 
     pub fn data(&self) -> &[u8] {
         &self.data[..self.ptr]

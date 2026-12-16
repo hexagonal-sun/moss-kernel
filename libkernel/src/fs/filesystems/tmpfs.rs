@@ -1096,12 +1096,8 @@ mod tests {
             names.push(dent.name);
         }
 
-        // We don't guarantee order in the current implementation (it's a Vec push),
-        // but let's verify existence.
-        assert!(names.contains(&"a.txt".to_string()));
-        assert!(names.contains(&"b.dir".to_string()));
-        assert!(names.contains(&"c.txt".to_string()));
-        assert_eq!(names.len(), 3);
+        names.sort_unstable();
+        assert_eq!(names, ["a.txt", "b.dir", "c.txt"]);
     }
 
     #[tokio::test]
