@@ -10,11 +10,10 @@
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::cell::{Ref, RefCell, RefMut};
+use core::cell::{Ref, RefCell, RefMut, UnsafeCell};
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut};
-use core::sync::atomic::{AtomicPtr, Ordering};
 use log::info;
 
 use crate::CpuOps;
@@ -96,22 +95,26 @@ impl<'a, T, CPU: CpuOps> Drop for IrqSafeRefMut<'a, T, CPU> {
     }
 }
 
-/// A trait for type-erased initialization of `PerCpu` variables.
+/// A trait for type-erased deferred initialization of `PerCpu` variables.
 ///
 /// This allows the global initialization loop to call `init` on any `PerCpu<T>`
 /// without knowing the concrete type `T`.
 pub trait PerCpuInitializer {
     /// Initializes the per-CPU data allocation.
-    fn init(&self, num_cpus: usize);
+    ///
+    /// # Safety
+    ///
+    /// The initialisation function should be called only once, and on a
+    /// single-threaded path.
+    unsafe fn init(&self, num_cpus: usize);
 }
 
 /// A container for a value that has a separate instance for each CPU core.
 ///
 /// See the module-level documentation for detailed usage instructions.
 pub struct PerCpu<T: Send, CPU: CpuOps> {
-    /// A pointer to the heap-allocated array of `RefCell<T>`s, one for each
-    /// CPU. It's `AtomicPtr` to ensure safe one-time initialization.
-    ptr: AtomicPtr<T>,
+    values: UnsafeCell<Option<Box<[T]>>>,
+
     /// A function pointer to the initializer for type `T`.
     /// This is stored so it can be called during the runtime `init` phase.
     initializer: fn() -> T,
@@ -122,13 +125,27 @@ pub struct PerCpu<T: Send, CPU: CpuOps> {
 impl<T: Send, CPU: CpuOps> PerCpu<T, CPU> {
     /// Creates a new, uninitialized `PerCpu` variable.
     ///
-    // This is `const` so it can be used to initialize `static` variables.
-    pub const fn new(initializer: fn() -> T) -> Self {
+    /// This is `const` so it can be used to initialize `static` variables. It
+    /// deferres allocation until the `init()` call is used to allocate the
+    /// initial state.
+    pub const fn new_deferred(initializer: fn() -> T) -> Self {
         Self {
-            ptr: AtomicPtr::new(core::ptr::null_mut()),
+            values: UnsafeCell::new(None),
             initializer,
             phantom: PhantomData,
         }
+    }
+
+    /// Creates a new initialised `PerCpu` variable.
+    ///
+    /// Once this function returns, it can be used straight away to access
+    /// per-cpu data.
+    pub fn new(initializer: fn() -> T, num_cpus: usize) -> Self {
+        let ret = Self::new_deferred(initializer);
+
+        unsafe { ret.init(num_cpus) };
+
+        ret
     }
 
     /// Returns a reference to the underlying data for the current CPU.
@@ -143,20 +160,22 @@ impl<T: Send, CPU: CpuOps> PerCpu<T, CPU> {
     /// Returns a reference to the underlying data for a different CPU.
     ///
     /// # Safety
-    /// This is unsafe because accessing another CPU's data without synchronization primitives
-    /// will not end well. When accessing the current CPU's data, this is safe, and provided by [`Self::get_cell`] instead.
+    ///
+    /// This is unsafe because accessing another CPU's data without
+    /// synchronization primitives will not end well. When accessing the current
+    /// CPU's data, this is safe, and provided by [`Self::get`] instead.
+    ///
     /// # Panics
     /// Panics if the `PerCpu` variable has not been initialized.
     unsafe fn get_for_cpu(&self, cpu_id: usize) -> &T {
-        let base_ptr = self.ptr.load(Ordering::Acquire);
+        // SAFETY: The caller is responsible for upholding the safety contract.
+        let base = unsafe { &*self.values.get() };
 
-        if base_ptr.is_null() {
+        let Some(values) = base.as_ref() else {
             panic!("PerCpu variable accessed before initialization");
-        }
+        };
 
-        // SAFETY: We have checked for null, and `init` guarantees the allocation
-        // is valid for `id`.
-        unsafe { &*base_ptr.add(cpu_id) }
+        &values[cpu_id]
     }
 }
 
@@ -235,22 +254,16 @@ impl<T: Send + Sync, CPU: CpuOps> PerCpu<T, CPU> {
 
 // Implement the type-erased initializer trait.
 impl<T: Send, CPU: CpuOps> PerCpuInitializer for PerCpu<T, CPU> {
-    fn init(&self, num_cpus: usize) {
+    unsafe fn init(&self, num_cpus: usize) {
         let mut values = Vec::with_capacity(num_cpus);
         for _ in 0..num_cpus {
             values.push((self.initializer)());
         }
 
-        let leaked_ptr = Box::leak(values.into_boxed_slice()).as_mut_ptr();
+        // SAFETY: The caller is responsible for upholding the safety contract.
+        let old = unsafe { self.values.replace(Some(values.into_boxed_slice())) };
 
-        let result = self.ptr.compare_exchange(
-            core::ptr::null_mut(),
-            leaked_ptr,
-            Ordering::Release,
-            Ordering::Relaxed, // We don't care about the value on failure.
-        );
-
-        if result.is_err() {
+        if old.is_some() {
             panic!("PerCpu::init called more than once on the same variable");
         }
     }
@@ -294,7 +307,10 @@ pub unsafe fn setup_percpu(num_cpus: usize) {
 
     while current_ptr < end_ptr {
         let percpu_var = unsafe { &*current_ptr };
-        percpu_var.init(num_cpus);
+
+        // SAFETY: The caller upholds the safety contract.
+        unsafe { percpu_var.init(num_cpus) };
+
         current_ptr = unsafe { current_ptr.add(1) };
         objs_setup += 1;
     }
@@ -305,6 +321,7 @@ pub unsafe fn setup_percpu(num_cpus: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::sync::atomic::{AtomicUsize, Ordering};
     use std::cell::Cell;
     use std::sync::Arc;
     use std::thread;
@@ -337,8 +354,7 @@ mod tests {
 
     #[test]
     fn test_initialization_and_basic_access() {
-        let data: PerCpu<_, MockArch> = PerCpu::new(|| RefCell::new(0u32));
-        data.init(4); // Simulate a 4-core system
+        let data: PerCpu<_, MockArch> = PerCpu::new(|| RefCell::new(0u32), 4);
 
         // Act as CPU 0
         MOCK_CPU_ID.with(|id| id.set(0));
@@ -360,7 +376,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "PerCpu variable accessed before initialization")]
     fn test_panic_on_uninitialized_access() {
-        let data: PerCpu<_, MockArch> = PerCpu::new(|| RefCell::new(0));
+        let data: PerCpu<_, MockArch> = PerCpu::new_deferred(|| RefCell::new(0));
         // This should panic because data.init() was not called.
         let _ = data.borrow();
     }
@@ -368,16 +384,15 @@ mod tests {
     #[test]
     #[should_panic(expected = "PerCpu::init called more than once")]
     fn test_panic_on_double_init() {
-        let data: PerCpu<_, MockArch> = PerCpu::new(|| 0);
-        data.init(1);
-        data.init(1); // This second call should panic.
+        let data: PerCpu<_, MockArch> = PerCpu::new_deferred(|| 0);
+        unsafe { data.init(1) };
+        unsafe { data.init(1) }; // This second call should panic.
     }
 
     #[test]
     #[should_panic(expected = "already borrowed")]
     fn test_refcell_panic_on_double_mutable_borrow() {
-        let data: PerCpu<_, MockArch> = PerCpu::new(|| RefCell::new(String::from("hello")));
-        data.init(1);
+        let data: PerCpu<_, MockArch> = PerCpu::new(|| RefCell::new(String::from("hello")), 1);
         MOCK_CPU_ID.with(|id| id.set(0));
 
         let _guard1 = data.borrow_mut();
@@ -388,8 +403,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "already borrowed")]
     fn test_refcell_panic_on_mutable_while_immutable_borrow() {
-        let data: PerCpu<_, MockArch> = PerCpu::new(|| RefCell::new(0));
-        data.init(1);
+        let data: PerCpu<_, MockArch> = PerCpu::new(|| RefCell::new(0), 1);
         MOCK_CPU_ID.with(|id| id.set(0));
 
         let _guard = data.borrow();
@@ -405,8 +419,8 @@ mod tests {
         const ITERATIONS_PER_THREAD: usize = 1000;
 
         // The data must be in an Arc to be shared across threads.
-        let per_cpu_data: Arc<PerCpu<_, MockArch>> = Arc::new(PerCpu::new(|| RefCell::new(0)));
-        per_cpu_data.init(NUM_THREADS);
+        let per_cpu_data: Arc<PerCpu<_, MockArch>> =
+            Arc::new(PerCpu::new(|| RefCell::new(0), NUM_THREADS));
 
         let mut handles = vec![];
 
@@ -462,5 +476,39 @@ mod tests {
         MOCK_CPU_ID.with(|id| id.set(0));
         let expected_val_for_cpu0 = ITERATIONS_PER_THREAD;
         assert_eq!(*per_cpu_data.borrow(), expected_val_for_cpu0);
+    }
+
+    #[test]
+    fn drop_deallocates() {
+        static DROPS: AtomicUsize = AtomicUsize::new(5);
+
+        struct DropCounter;
+
+        impl Drop for DropCounter {
+            fn drop(&mut self) {
+                DROPS.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+
+        // Non-init deferred shouldn't do anything.
+        drop(PerCpu::<_, MockArch>::new_deferred(|| DropCounter));
+
+        assert_eq!(DROPS.load(Ordering::Relaxed), 5);
+
+        // init deferred should drop.
+        {
+            let per_cpu: PerCpu<_, MockArch> = PerCpu::new_deferred(|| DropCounter);
+
+            unsafe { per_cpu.init(2) };
+        }
+
+        assert_eq!(DROPS.load(Ordering::Relaxed), 3);
+
+        // direct init should drop.
+        {
+            PerCpu::<_, MockArch>::new(|| DropCounter, 3);
+        }
+
+        assert_eq!(DROPS.load(Ordering::Relaxed), 0);
     }
 }
