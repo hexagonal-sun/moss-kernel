@@ -95,6 +95,29 @@ fn test_fork() {
 
 register_test!(test_fork);
 
+fn test_waitid_sibling_exits_first() {
+    use std::{thread::sleep, time::Duration};
+
+    let child_exiting_after = |ms| unsafe {
+        let pid = libc::fork();
+        if pid == 0 {
+            sleep(Duration::from_millis(ms));
+            libc::_exit(0);
+        }
+        pid
+    };
+    let slow = child_exiting_after(500);
+    child_exiting_after(100);
+
+    let ret = unsafe {
+        let mut info = std::mem::zeroed();
+        libc::waitid(libc::P_PID, slow as _, &mut info, libc::WEXITED)
+    };
+    assert_eq!(ret, 0);
+}
+
+register_test!(test_waitid_sibling_exits_first);
+
 fn test_clone3_fallback() {
     // Until clone3 is implemented, ENOSYS tells libc to retry with clone.
     // Unsupported arguments must not reach the kernel's unknown-syscall panic.

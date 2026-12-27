@@ -9,7 +9,7 @@ use crate::{
 };
 use alloc::sync::Arc;
 use core::num::NonZeroUsize;
-use core::{cmp::min, future, mem::MaybeUninit, task::Poll};
+use core::{cmp::min, mem::MaybeUninit};
 use ringbuf::{
     SharedRb,
     storage::Storage,
@@ -213,7 +213,10 @@ impl<T: Copy, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
             return 0;
         }
 
-        future::poll_fn(|cx| -> Poll<usize> {
+        loop {
+            source.read_ready().await;
+            self.write_ready().await;
+
             // Lock two KBufs with the lower memory address first to prevent
             // AB-BA deadlocks.
             let self_ptr = Arc::as_ptr(&self.inner);
@@ -263,26 +266,9 @@ impl<T: Copy, S: Storage<Item = T>, C: CpuOps> KBufCore<T, S, C> {
                 // A writer might be waiting for space in `source`.
                 source_guard.write_waiters.wake_one();
 
-                Poll::Ready(copied)
-            } else {
-                // We can't move data. We need to wait. If source is empty, we
-                // must wait for a writer on the source.
-                if source_consumer.is_empty() {
-                    drop(source_consumer);
-                    source_guard.read_waiters.register(cx.waker());
-                }
-
-                // If destination is full, we must wait for a reader on the
-                // destination.
-                if self_producer.is_full() {
-                    drop(self_producer);
-                    self_guard.write_waiters.register(cx.waker());
-                }
-
-                Poll::Pending
+                return copied;
             }
-        })
-        .await
+        }
     }
 
     /// Helper function to copy data between pairs of buffer slices.
@@ -726,5 +712,45 @@ mod tests {
         let mut remaining_src_data = vec![0; 30];
         src.pop_slice(&mut remaining_src_data).await;
         assert_eq!(&remaining_src_data[..], &splice_data[20..50]); // The last 30 bytes
+    }
+
+    #[tokio::test]
+    async fn abandoned_splice_does_not_steal_read_wakeup() {
+        let (src, dst) = (make_kbuf(16), make_kbuf(16));
+        let wait = Duration::from_millis(50);
+
+        // Start a splice from the empty buffer, then give up on it.
+        assert!(timeout(wait, dst.splice_from(&src, 1)).await.is_err());
+
+        let reader = tokio::spawn({
+            let src = src.clone();
+            async move { src.pop().await }
+        });
+        tokio::time::sleep(wait).await;
+
+        src.push(42).await;
+        let read = timeout(wait, reader).await.expect("reader never woken");
+        assert_eq!(read.unwrap(), 42);
+    }
+
+    #[tokio::test]
+    async fn abandoned_splice_does_not_steal_write_wakeup() {
+        let (src, dst) = (make_kbuf(16), make_kbuf(16));
+        let wait = Duration::from_millis(50);
+        src.push(1).await;
+        dst.push_slice(&[0; 16]).await;
+
+        // Start a splice into the full buffer, then give up on it.
+        assert!(timeout(wait, dst.splice_from(&src, 1)).await.is_err());
+
+        let writer = tokio::spawn({
+            let dst = dst.clone();
+            async move { dst.push(42).await }
+        });
+        tokio::time::sleep(wait).await;
+
+        dst.pop().await;
+        let write = timeout(wait, writer).await.expect("writer never woken");
+        write.unwrap();
     }
 }

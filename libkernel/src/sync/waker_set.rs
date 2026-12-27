@@ -134,8 +134,7 @@ impl<T> WakerSet<T> {
 }
 
 impl WakerSet<()> {
-    /// Registers a waker, returning a drop-aware token. When the token is
-    /// dropped, the waker is removed from the queue.
+    /// Registers a waker, returning its token.
     pub fn register(&mut self, waker: &Waker) -> u64 {
         self.register_with_data(waker, ())
     }
@@ -199,11 +198,14 @@ where
             return Poll::Ready(result);
         }
 
-        // If the condition is not met, register our waker if we haven't already.
-        if this.token.is_none() {
-            let waker_set = (this.get_waker_set)(&mut inner);
-            let id = waker_set.register(cx.waker());
-            this.token = Some(id);
+        let waker_set = (this.get_waker_set)(&mut inner);
+        // If the condition is not met, register our waker if we haven't already or if missing.
+        let registered = this
+            .token
+            .is_some_and(|token| waker_set.waiters.contains_key(&token));
+
+        if !registered {
+            this.token = Some(waker_set.register(cx.waker()));
         }
 
         Poll::Pending
@@ -351,5 +353,40 @@ mod wait_until_tests {
         // Check that the waker has been removed from the waker set.
         let state = lock_clone.lock_save_irq();
         assert!(state.waker_set.waiters.is_empty());
+    }
+
+    #[test]
+    fn wait_until_reregisters_after_early_wakeup() {
+        let lock = Arc::new(SpinLockIrq::<_, MockCpuOps>::new(SharedState {
+            condition_met: false,
+            waker_set: WakerSet::new(),
+        }));
+
+        let mut wait_future = core::pin::pin!(wait_until(
+            lock.clone(),
+            |state| &mut state.waker_set,
+            |state| { if state.condition_met { Some(()) } else { None } },
+        ));
+
+        let mut cx = Context::from_waker(Waker::noop());
+
+        // Not met yet. Should be blocked/registered
+        assert!(wait_future.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(lock.lock_save_irq().waker_set.len(), 1);
+
+        // Woken, but the condition is still false, so it has to wait again.
+        lock.lock_save_irq().waker_set.wake_all();
+        assert!(wait_future.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(lock.lock_save_irq().waker_set.len(), 1);
+
+        assert!(wait_future.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(lock.lock_save_irq().waker_set.len(), 1);
+
+        {
+            let mut state = lock.lock_save_irq();
+            state.condition_met = true;
+            state.waker_set.wake_all();
+        }
+        assert!(wait_future.as_mut().poll(&mut cx).is_ready());
     }
 }
