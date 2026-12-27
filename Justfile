@@ -11,10 +11,10 @@ run:
     fi
     cargo run --release -- --init /bin/ash
 
-test-unit:
+test-unit *args:
     #!/usr/bin/env sh
     host_target="$(rustc --version --verbose | awk -F': ' '/^host:/ {print $2; exit}')"
-    cargo test --package libkernel --target "$host_target"
+    cargo test --package libkernel --all-features --target "$host_target" {{args}}
 
 test-kunit:
     cargo test --release
