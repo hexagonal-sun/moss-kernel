@@ -4,35 +4,74 @@ use crate::{
     sync::{AsyncMutexGuard, Mutex},
 };
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
-use core::{future, pin::Pin, task::Poll};
+use core::{
+    future,
+    pin::Pin,
+    sync::atomic::{AtomicU32, Ordering},
+    task::Poll,
+};
 use libkernel::{
     error::Result,
     fs::{Inode, OpenFlags, path::Path, pathbuf::PathBuf},
 };
 
-pub struct FileCtx {
-    pub flags: OpenFlags,
-    pub pos: u64,
+pub struct FileCtx<'a> {
+    /// Snapshot of the flags when `Self` was created
+    flags: OpenFlags,
+    cursor: Pos<'a>,
 }
 
-impl FileCtx {
-    pub fn new(flags: OpenFlags) -> Self {
-        Self { flags, pos: 0 }
+enum Pos<'a> {
+    /// The file's own cursor. Changes persist.
+    Cursor(AsyncMutexGuard<'a, u64>),
+    /// An unpersisted position only relevant to this context
+    Temp(u64),
+}
+
+impl<'a> FileCtx<'a> {
+    fn new_with_cursor(file: &'a OpenFile, cursor: AsyncMutexGuard<'a, u64>) -> Self {
+        Self {
+            flags: file.flags(),
+            cursor: Pos::Cursor(cursor),
+        }
+    }
+
+    pub fn new_with_temp_offset(file: &'a OpenFile, offset: u64) -> Self {
+        Self {
+            flags: file.flags(),
+            cursor: Pos::Temp(offset),
+        }
+    }
+
+    pub fn pos(&mut self) -> &mut u64 {
+        match &mut self.cursor {
+            Pos::Cursor(guard) => &mut *guard,
+            Pos::Temp(v) => v,
+        }
+    }
+
+    // NOTE: return a reference to prevent dumb bugs like `flags().insert(...)` that modify the copy
+    pub fn flags(&self) -> &OpenFlags {
+        &self.flags
     }
 }
 
 pub struct OpenFile {
     inode: Option<Arc<dyn Inode>>,
     path: Option<PathBuf>,
-    state: Mutex<(Box<dyn FileOps>, FileCtx)>,
+    ops: Box<dyn FileOps>,
+    flags: AtomicU32,
+    pos: Mutex<u64>,
 }
 
 impl OpenFile {
     pub fn new(ops: Box<dyn FileOps>, flags: OpenFlags) -> Self {
         Self {
-            state: Mutex::new((ops, FileCtx::new(flags))),
+            ops,
             inode: None,
             path: None,
+            flags: AtomicU32::new(flags.bits()),
+            pos: Mutex::new(0),
         }
     }
 
@@ -54,21 +93,35 @@ impl OpenFile {
         self.path.as_deref()
     }
 
-    pub async fn flags(&self) -> OpenFlags {
-        self.state.lock().await.1.flags
+    /// Loads the atomic flags from the open file
+    pub fn flags(&self) -> OpenFlags {
+        OpenFlags::from_bits_retain(self.flags.load(Ordering::Acquire))
     }
 
-    pub async fn set_status_flags(&self, flags: OpenFlags) {
+    pub fn set_status_flags(&self, flags: OpenFlags) {
         // F_SETFL changes supported mutable status bits only. In particular,
         // retain the access mode and PIDFD_THREAD (O_EXCL); O_LARGEFILE added
         // by musl is an immutable open flag, not an invalid status request.
         let mutable = OpenFlags::O_APPEND | OpenFlags::O_NONBLOCK;
-        let mut state = self.state.lock().await;
-        state.1.flags = (state.1.flags & !mutable) | (flags & mutable);
+        self.flags
+            .update(Ordering::Release, Ordering::Acquire, |old| {
+                let old = OpenFlags::from_bits_retain(old);
+                ((old & !mutable) | (flags & mutable)).bits()
+            });
     }
 
-    pub async fn lock(&self) -> AsyncMutexGuard<'_, (Box<dyn FileOps>, FileCtx)> {
-        self.state.lock().await
+    pub fn ops(&self) -> &dyn FileOps {
+        self.ops.as_ref()
+    }
+
+    /// Locks the cursor if `Self::has_cursor` returns true
+    pub async fn lock(&self) -> FileCtx<'_> {
+        if self.ops.has_cursor() {
+            let guard = self.pos.lock().await;
+            FileCtx::new_with_cursor(self, guard)
+        } else {
+            FileCtx::new_with_temp_offset(self, 0)
+        }
     }
 
     pub async fn poll(
@@ -78,7 +131,7 @@ impl OpenFile {
         let mut futs = Vec::new();
 
         {
-            let (ops, _) = &mut *self.lock().await;
+            let ops = self.ops();
 
             if flags.contains(PollFlags::POLLIN) {
                 let read_fut = ops.poll_read_ready();

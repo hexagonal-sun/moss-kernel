@@ -32,12 +32,7 @@ impl RegFile {
 impl FileOps for RegFile {
     /// Reads data from the current file position into `buf`. The file's cursor
     /// is advanced by the number of bytes read.
-    async fn readat(
-        &mut self,
-        mut user_buf: UA,
-        mut count: usize,
-        mut offset: u64,
-    ) -> Result<usize> {
+    async fn readat(&self, mut user_buf: UA, mut count: usize, mut offset: u64) -> Result<usize> {
         let mut pg = ClaimedPage::alloc_zeroed()?;
         let kbuf = pg.as_slice_mut();
         let mut total_bytes_read = 0;
@@ -65,7 +60,7 @@ impl FileOps for RegFile {
 
     /// Writes at the cursor, or at the end of the file if it was opened with
     /// `O_APPEND`, and advances the cursor past the data written.
-    async fn write(&mut self, ctx: &mut FileCtx, buf: UA, count: usize) -> Result<usize> {
+    async fn write(&self, ctx: &mut FileCtx, buf: UA, count: usize) -> Result<usize> {
         if ctx.flags.contains(OpenFlags::O_APPEND) {
             ctx.pos = self.inode.getattr().await?.size;
         }
@@ -76,7 +71,7 @@ impl FileOps for RegFile {
 
     /// Writes data from `buf` to the current file position.
     /// The file's cursor is advanced by the number of bytes written.
-    async fn writeat(&mut self, mut buf: UA, mut count: usize, mut offset: u64) -> Result<usize> {
+    async fn writeat(&self, mut buf: UA, mut count: usize, mut offset: u64) -> Result<usize> {
         let mut pg = ClaimedPage::alloc_zeroed()?;
         let kbuf = pg.as_slice_mut();
         let mut total_bytes_written = 0;
@@ -107,7 +102,7 @@ impl FileOps for RegFile {
         Ok(total_bytes_written)
     }
 
-    async fn truncate(&mut self, _ctx: &FileCtx, new_size: usize) -> Result<()> {
+    async fn truncate(&self, _ctx: &FileCtx, new_size: usize) -> Result<()> {
         self.inode.truncate(new_size as _).await?;
         notify_modify(self.inode.id()).await;
         Ok(())
@@ -125,7 +120,7 @@ impl FileOps for RegFile {
 
     /// Moves the file's cursor to a new position.
     /// Returns the new position from the start of the file.
-    async fn seek(&mut self, ctx: &mut FileCtx, pos: SeekFrom) -> Result<u64> {
+    async fn seek(&self, ctx: &mut FileCtx, pos: SeekFrom) -> Result<u64> {
         let size = self.inode.getattr().await?.size;
 
         fn saturating_add_signed(u: u64, i: i64) -> u64 {
@@ -145,12 +140,7 @@ impl FileOps for RegFile {
         Ok(ctx.pos)
     }
 
-    async fn splice_into(
-        &mut self,
-        ctx: &mut FileCtx,
-        kbuf: &KPipe,
-        count: usize,
-    ) -> Result<usize> {
+    async fn splice_into(&self, ctx: &mut FileCtx, kbuf: &KPipe, count: usize) -> Result<usize> {
         let mut buf = [0; SPLICE_BUF_SZ];
 
         let bytes_read = self

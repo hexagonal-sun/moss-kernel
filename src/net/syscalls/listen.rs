@@ -10,7 +10,7 @@ pub async fn sys_listen(ctx: &ProcessCtx, fd: Fd, backlog: i32) -> libkernel::er
         .get(fd)
         .ok_or(KernelError::BadFd)?;
 
-    let (ops, _ctx) = &mut *file.lock().await;
+    let ops = file.ops();
 
     ops.as_socket()
         .ok_or(KernelError::NotASocket)?

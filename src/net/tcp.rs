@@ -90,7 +90,7 @@ impl SocketOps for TcpSocket {
     }
 
     async fn recv(
-        &mut self,
+        &self,
         _ctx: &mut FileCtx,
         _buf: UA,
         _count: usize,
@@ -100,7 +100,7 @@ impl SocketOps for TcpSocket {
     }
 
     async fn recvfrom(
-        &mut self,
+        &self,
         _ctx: &mut FileCtx,
         _buf: UA,
         _count: usize,
@@ -111,7 +111,7 @@ impl SocketOps for TcpSocket {
     }
 
     async fn send(
-        &mut self,
+        &self,
         _ctx: &mut FileCtx,
         _buf: UA,
         _count: usize,
@@ -121,7 +121,7 @@ impl SocketOps for TcpSocket {
     }
 
     async fn sendto(
-        &mut self,
+        &self,
         _ctx: &mut FileCtx,
         _buf: UA,
         _count: usize,

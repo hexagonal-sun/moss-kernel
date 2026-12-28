@@ -60,23 +60,23 @@ impl DirFile {
 
 #[async_trait]
 impl FileOps for DirFile {
-    async fn read(&mut self, _ctx: &mut FileCtx, _buf: UA, _count: usize) -> Result<usize> {
+    async fn read(&self, _ctx: &mut FileCtx, _buf: UA, _count: usize) -> Result<usize> {
         Err(FsError::IsADirectory.into())
     }
 
-    async fn readat(&mut self, _buf: UA, _count: usize, _offset: u64) -> Result<usize> {
+    async fn readat(&self, _buf: UA, _count: usize, _offset: u64) -> Result<usize> {
         Err(FsError::IsADirectory.into())
     }
 
-    async fn write(&mut self, _ctx: &mut FileCtx, _buf: UA, _count: usize) -> Result<usize> {
+    async fn write(&self, _ctx: &mut FileCtx, _buf: UA, _count: usize) -> Result<usize> {
         Err(FsError::IsADirectory.into())
     }
 
-    async fn writeat(&mut self, _buf: UA, _count: usize, _offset: u64) -> Result<usize> {
+    async fn writeat(&self, _buf: UA, _count: usize, _offset: u64) -> Result<usize> {
         Err(FsError::IsADirectory.into())
     }
 
-    async fn readdir<'a>(&'a mut self, ctx: &'a mut FileCtx) -> Result<OpenFileDirIter<'a>> {
+    async fn readdir<'a>(&'a self, ctx: &'a mut FileCtx) -> Result<OpenFileDirIter<'a>> {
         if self.inode.getattr().await?.file_type != FileType::Directory {
             return Err(FsError::NotADirectory.into());
         }
@@ -141,9 +141,9 @@ pub async fn sys_getdents64(ctx: &ProcessCtx, fd: Fd, mut ubuf: UA, size: u32) -
         .get(fd)
         .ok_or(KernelError::BadFd)?;
 
-    let (ops, ctx) = &mut *file.lock().await;
+    let (ops, mut ctx) = file.lock().await;
 
-    let mut entries_iter = ops.readdir(ctx).await?;
+    let mut entries_iter = ops.readdir(&mut ctx).await?;
 
     let mut bytes_written = 0;
 

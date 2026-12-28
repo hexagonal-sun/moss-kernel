@@ -16,7 +16,7 @@ pub async fn sys_connect(
         .get(fd)
         .ok_or(libkernel::error::KernelError::BadFd)?;
 
-    let (ops, _ctx) = &mut *file.lock().await;
+    let ops = file.ops();
     let addr = parse_sockaddr(addr, addrlen).await?;
 
     ops.as_socket()

@@ -3,6 +3,7 @@ use crate::fs::fops::FileOps;
 use crate::fs::open_file::{FileCtx, OpenFile};
 use crate::memory::uaccess::{copy_from_user, copy_to_user};
 use crate::process::fd_table::{Fd, FdFlags};
+use crate::process::thread_group::signal::AtomicSigSet;
 use crate::sched::{current_work, sched_task::Work, syscall_ctx::ProcessCtx};
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -63,22 +64,22 @@ impl Default for SignalfdSiginfo {
 unsafe impl crate::memory::uaccess::UserCopyable for SignalfdSiginfo {}
 
 pub struct SignalFd {
-    mask: SigSet,
+    mask: AtomicSigSet,
 }
 
 impl SignalFd {
     pub fn new(mask: SigSet) -> Self {
         Self {
-            mask: sanitize_mask(mask),
+            mask: AtomicSigSet::new(sanitize_mask(mask)),
         }
     }
 
-    pub fn set_mask(&mut self, mask: SigSet) {
-        self.mask = sanitize_mask(mask);
+    pub fn set_mask(&self, mask: SigSet) {
+        self.mask.store(sanitize_mask(mask));
     }
 
     fn blocked_mask(&self) -> SigSet {
-        SigSet::from_bits_truncate(!self.mask.bits())
+        SigSet::from_bits_truncate(!self.mask.load().bits())
     }
 
     fn take_pending_signal_for(task: &Work, blocked: SigSet) -> Option<SigId> {
@@ -108,7 +109,7 @@ impl SignalFd {
         SignalFdWait::new(current_work(), self.blocked_mask()).await;
     }
 
-    async fn read_impl(&mut self, buf: UA, count: usize, nonblock: bool) -> Result<usize> {
+    async fn read_impl(&self, buf: UA, count: usize, nonblock: bool) -> Result<usize> {
         let siginfo_size = core::mem::size_of::<SignalfdSiginfo>();
         if count < siginfo_size {
             return Err(KernelError::InvalidValue);
@@ -200,29 +201,32 @@ impl Future for SignalFdWait {
 
 #[async_trait::async_trait]
 impl FileOps for SignalFd {
-    async fn read(&mut self, ctx: &mut FileCtx, buf: UA, count: usize) -> Result<usize> {
+    async fn read(&self, ctx: &mut FileCtx, buf: UA, count: usize) -> Result<usize> {
         self.read_impl(buf, count, ctx.flags.contains(OpenFlags::O_NONBLOCK))
             .await
     }
 
-    async fn readat(&mut self, buf: UA, count: usize, _offset: u64) -> Result<usize> {
+    async fn readat(&self, buf: UA, count: usize, _offset: u64) -> Result<usize> {
         self.read_impl(buf, count, false).await
     }
 
-    async fn writeat(&mut self, _buf: UA, _count: usize, _offset: u64) -> Result<usize> {
+    async fn writeat(&self, _buf: UA, _count: usize, _offset: u64) -> Result<usize> {
         Err(KernelError::InvalidValue)
     }
 
+    fn has_cursor(&self) -> bool {
+        false
+    }
+
     fn poll_read_ready(&self) -> Pin<Box<dyn Future<Output = Result<()>> + 'static + Send>> {
-        let mask = self.mask;
+        let signalfd = SignalFd::new(self.mask.load());
         Box::pin(async move {
-            let signalfd = SignalFd { mask };
             signalfd.wait_for_pending_signal().await;
             Ok(())
         })
     }
 
-    fn as_signalfd(&mut self) -> Option<&mut SignalFd> {
+    fn as_signalfd(&self) -> Option<&SignalFd> {
         Some(self)
     }
 }
@@ -281,7 +285,7 @@ pub async fn sys_signalfd4(
             .ok_or(KernelError::BadFd)?;
 
         {
-            let (ops, file_ctx) = &mut *file_arc.lock().await;
+            let (ops, mut file_ctx) = file_arc.lock().await;
             let signalfd = ops.as_signalfd().ok_or(KernelError::InvalidValue)?;
             signalfd.set_mask(mask);
             if file_flags.contains(OpenFlags::O_NONBLOCK) {

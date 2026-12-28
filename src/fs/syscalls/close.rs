@@ -12,8 +12,8 @@ async fn close(ctx: &ProcessCtx, fd: Fd) -> Result<()> {
         .ok_or(KernelError::BadFd)?;
 
     if let Some(file) = Arc::into_inner(file) {
-        let (ops, ctx) = &mut *file.lock().await;
-        ops.release(ctx).await?;
+        let (ops, ctx) = file.lock().await;
+        ops.release(&ctx).await?;
     }
     Ok(())
 }

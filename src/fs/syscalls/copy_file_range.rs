@@ -2,6 +2,7 @@ use alloc::sync::Arc;
 use libkernel::error::KernelError;
 use libkernel::memory::address::TUA;
 
+use crate::fs::open_file::FileCtx;
 use crate::kernel::kpipe::KPipe;
 use crate::memory::uaccess::{copy_from_user, copy_to_user};
 use crate::process::fd_table::Fd;
@@ -63,14 +64,17 @@ pub async fn sys_copy_file_range(
     if in_off == 0 && out_off == 0 {
         let kbuf = KPipe::new()?;
 
-        let (reader_ops, reader_ctx) = &mut *reader.lock().await;
-        let (writer_ops, writer_ctx) = &mut *writer.lock().await;
+        let (reader_ops, mut reader_ctx) = reader.lock().await;
+        let (writer_ops, mut writer_ctx) = writer.lock().await;
 
         let mut remaining = size;
         let mut total_written = 0;
 
         while remaining > 0 {
-            let read = match reader_ops.splice_into(reader_ctx, &kbuf, remaining).await {
+            let read = match reader_ops
+                .splice_into(&mut reader_ctx, &kbuf, remaining)
+                .await
+            {
                 Ok(v) => v,
                 Err(e) => {
                     return if total_written > 0 {
@@ -88,7 +92,10 @@ pub async fn sys_copy_file_range(
             let mut to_write = read;
 
             while to_write > 0 {
-                let written = match writer_ops.splice_from(writer_ctx, &kbuf, to_write).await {
+                let written = match writer_ops
+                    .splice_from(&mut writer_ctx, &kbuf, to_write)
+                    .await
+                {
                     Ok(v) => v,
                     Err(e) => {
                         return if total_written > 0 {
@@ -111,16 +118,18 @@ pub async fn sys_copy_file_range(
     // Offset path: at least one of the offsets was provided.
     let kpipe = KPipe::new()?;
 
-    let (reader_ops, reader_ctx) = &mut *reader.lock().await;
-    let (writer_ops, writer_ctx) = &mut *writer.lock().await;
-
     // If an offset pointer is NULL, we use (and update) the file cursor in that direction.
-    if off_in.is_null() {
-        in_off = reader_ctx.pos;
-    }
-    if off_out.is_null() {
-        out_off = writer_ctx.pos;
-    }
+    let mut reader_ctx = if off_in.is_null() {
+        reader.lock().await
+    } else {
+        FileCtx::new_with_temp_offset(&reader, in_off)
+    };
+
+    let mut writer_ctx = if off_out.is_null() {
+        writer.lock().await
+    } else {
+        FileCtx::new_with_temp_offset(&writer, out_off)
+    };
 
     let mut remaining = size;
     let mut total_written = 0usize;
@@ -133,7 +142,10 @@ pub async fn sys_copy_file_range(
         if !off_in.is_null() {
             let saved = reader_ctx.pos;
             reader_ctx.pos = in_off;
-            let read = match reader_ops.splice_into(reader_ctx, &kpipe, chunk_sz).await {
+            let read = match reader_ops
+                .splice_into(&mut reader_ctx, &kpipe, chunk_sz)
+                .await
+            {
                 Ok(v) => v,
                 Err(e) => {
                     reader_ctx.pos = saved;
@@ -159,7 +171,10 @@ pub async fn sys_copy_file_range(
                     writer_ctx.pos = out_off;
                 }
 
-                let written = match writer_ops.splice_from(writer_ctx, &kpipe, to_write).await {
+                let written = match writer_ops
+                    .splice_from(&mut writer_ctx, &kpipe, to_write)
+                    .await
+                {
                     Ok(v) => v,
                     Err(e) => {
                         writer_ctx.pos = saved_out;
@@ -183,7 +198,10 @@ pub async fn sys_copy_file_range(
             remaining -= read;
         } else {
             // Input uses file cursor. We can splice directly.
-            let read = match reader_ops.splice_into(reader_ctx, &kpipe, chunk_sz).await {
+            let read = match reader_ops
+                .splice_into(&mut reader_ctx, &kpipe, chunk_sz)
+                .await
+            {
                 Ok(v) => v,
                 Err(e) => {
                     return if total_written > 0 {
@@ -206,7 +224,10 @@ pub async fn sys_copy_file_range(
                     writer_ctx.pos = out_off;
                 }
 
-                let written = match writer_ops.splice_from(writer_ctx, &kpipe, to_write).await {
+                let written = match writer_ops
+                    .splice_from(&mut writer_ctx, &kpipe, to_write)
+                    .await
+                {
                     Ok(v) => v,
                     Err(e) => {
                         writer_ctx.pos = saved_out;

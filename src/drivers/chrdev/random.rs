@@ -25,16 +25,16 @@ struct RandomFileOps;
 
 #[async_trait]
 impl FileOps for RandomFileOps {
-    async fn read(&mut self, _ctx: &mut FileCtx, buf: UA, count: usize) -> Result<usize> {
+    async fn read(&self, _ctx: &mut FileCtx, buf: UA, count: usize) -> Result<usize> {
         self.readat(buf, count, 0).await
     }
 
-    async fn writeat(&mut self, _buf: UA, count: usize, _offset: u64) -> Result<usize> {
+    async fn writeat(&self, _buf: UA, count: usize, _offset: u64) -> Result<usize> {
         // Just consume the write.
         Ok(count)
     }
 
-    async fn readat(&mut self, buf: UA, count: usize, _offset: u64) -> Result<usize> {
+    async fn readat(&self, buf: UA, count: usize, _offset: u64) -> Result<usize> {
         // TODO: Add an implementation of `/dev/urandom` which doesn't block if
         // the entropy pool hasn't yet been seeded.
         let mut kbuf = vec![0u8; count];

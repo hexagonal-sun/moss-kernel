@@ -10,7 +10,7 @@ pub async fn sys_shutdown(ctx: &ProcessCtx, fd: Fd, how: i32) -> libkernel::erro
         .get(fd)
         .ok_or(libkernel::error::KernelError::BadFd)?;
 
-    let (ops, _ctx) = &mut *file.lock().await;
+    let ops = file.ops();
 
     ops.as_socket()
         .ok_or(libkernel::error::KernelError::NotASocket)?

@@ -9,6 +9,6 @@ pub async fn sys_ioctl(ctx: &ProcessCtx, fd: Fd, request: usize, arg: usize) -> 
         .get(fd)
         .ok_or(KernelError::BadFd)?;
 
-    let (ops, ctx) = &mut *fd.lock().await;
-    ops.ioctl(ctx, request, arg).await
+    let (ops, mut ctx) = fd.lock().await;
+    ops.ioctl(&mut ctx, request, arg).await
 }

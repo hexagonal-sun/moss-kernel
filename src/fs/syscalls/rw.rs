@@ -12,9 +12,9 @@ pub async fn sys_write(ctx: &ProcessCtx, fd: Fd, user_buf: UA, count: usize) -> 
         .get(fd)
         .ok_or(KernelError::BadFd)?;
 
-    let (ops, ctx) = &mut *file.lock().await;
+    let (ops, mut ctx) = file.lock().await;
 
-    ops.write(ctx, user_buf, count).await
+    ops.write(&mut ctx, user_buf, count).await
 }
 
 pub async fn sys_read(ctx: &ProcessCtx, fd: Fd, user_buf: UA, count: usize) -> Result<usize> {
@@ -25,9 +25,9 @@ pub async fn sys_read(ctx: &ProcessCtx, fd: Fd, user_buf: UA, count: usize) -> R
         .get(fd)
         .ok_or(KernelError::BadFd)?;
 
-    let (ops, ctx) = &mut *file.lock().await;
+    let (ops, mut ctx) = file.lock().await;
 
-    ops.read(ctx, user_buf, count).await
+    ops.read(&mut ctx, user_buf, count).await
 }
 
 pub async fn sys_pwrite64(
@@ -44,7 +44,7 @@ pub async fn sys_pwrite64(
         .get(fd)
         .ok_or(KernelError::BadFd)?;
 
-    let (ops, _ctx) = &mut *file.lock().await;
+    let ops = file.ops();
 
     ops.writeat(user_buf, count, offset).await
 }
@@ -63,7 +63,7 @@ pub async fn sys_pread64(
         .get(fd)
         .ok_or(KernelError::BadFd)?;
 
-    let (ops, _ctx) = &mut *file.lock().await;
+    let ops = file.ops();
 
     ops.readat(user_buf, count, offset).await
 }

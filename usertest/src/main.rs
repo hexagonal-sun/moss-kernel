@@ -5,6 +5,7 @@ use std::{
     thread,
 };
 
+mod blocked_read;
 mod epoll;
 #[cfg(target_arch = "aarch64")]
 mod fpsimd;

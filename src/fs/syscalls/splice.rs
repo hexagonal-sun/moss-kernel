@@ -28,13 +28,15 @@ pub async fn sys_sendfile(
 
     let kbuf = KPipe::new()?;
 
-    let (reader_ops, reader_ctx) = &mut *reader.lock().await;
-    let (writer_ops, writer_ctx) = &mut *writer.lock().await;
+    let (reader_ops, mut reader_ctx) = reader.lock().await;
+    let (writer_ops, mut writer_ctx) = writer.lock().await;
 
     let mut total_written = 0;
 
     while count > 0 {
-        let read = reader_ops.splice_into(reader_ctx, &kbuf, count).await?;
+        let read = reader_ops
+            .splice_into(&mut reader_ctx, &kbuf, count)
+            .await?;
 
         if read == 0 {
             return Ok(total_written);
@@ -43,7 +45,9 @@ pub async fn sys_sendfile(
         let mut to_write = read;
 
         while to_write > 0 {
-            let written = writer_ops.splice_from(writer_ctx, &kbuf, to_write).await?;
+            let written = writer_ops
+                .splice_from(&mut writer_ctx, &kbuf, to_write)
+                .await?;
             to_write -= written;
             total_written += written;
         }

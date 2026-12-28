@@ -33,9 +33,9 @@ pub async fn sys_writev(
 
     let iovs = copy_obj_array_from_user(iov_ptr, no_iov).await?;
 
-    let (ops, state) = &mut *file.lock().await;
+    let (ops, mut state) = file.lock().await;
 
-    ops.writev(state, &iovs).await
+    ops.writev(&mut state, &iovs).await
 }
 
 pub async fn sys_readv(
@@ -53,9 +53,9 @@ pub async fn sys_readv(
 
     let iovs = copy_obj_array_from_user(iov_ptr, no_iov).await?;
 
-    let (ops, state) = &mut *file.lock().await;
+    let (ops, mut state) = file.lock().await;
 
-    ops.readv(state, &iovs).await
+    ops.readv(&mut state, &iovs).await
 }
 
 pub async fn sys_pwritev(
@@ -95,7 +95,7 @@ pub async fn sys_pwritev2(
 
     let iovs = copy_obj_array_from_user(iov_ptr, no_iov).await?;
 
-    let (ops, _state) = &mut *file.lock().await;
+    let ops = file.ops();
 
     ops.writevat(&iovs, offset).await
 }
@@ -117,7 +117,7 @@ pub async fn sys_preadv2(
 
     let iovs = copy_obj_array_from_user(iov_ptr, no_iov).await?;
 
-    let (ops, _state) = &mut *file.lock().await;
+    let ops = file.ops();
 
     ops.readvat(&iovs, offset).await
 }

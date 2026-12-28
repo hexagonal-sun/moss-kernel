@@ -295,7 +295,7 @@ impl SocketOps for UnixSocket {
     }
 
     async fn recv(
-        &mut self,
+        &self,
         _ctx: &mut FileCtx,
         buf: UA,
         count: usize,
@@ -314,7 +314,7 @@ impl SocketOps for UnixSocket {
     }
 
     async fn recvfrom(
-        &mut self,
+        &self,
         ctx: &mut FileCtx,
         buf: UA,
         count: usize,
@@ -326,7 +326,7 @@ impl SocketOps for UnixSocket {
     }
 
     async fn send(
-        &mut self,
+        &self,
         _ctx: &mut FileCtx,
         buf: UA,
         count: usize,
@@ -359,7 +359,7 @@ impl SocketOps for UnixSocket {
     }
 
     async fn sendto(
-        &mut self,
+        &self,
         _ctx: &mut FileCtx,
         buf: UA,
         count: usize,

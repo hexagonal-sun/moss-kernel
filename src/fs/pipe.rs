@@ -141,11 +141,15 @@ impl FileOps for PipeReader {
         })
     }
 
-    async fn read(&mut self, _ctx: &mut FileCtx, u_buf: UA, count: usize) -> Result<usize> {
+    fn has_cursor(&self) -> bool {
+        false
+    }
+
+    async fn read(&self, _ctx: &mut FileCtx, u_buf: UA, count: usize) -> Result<usize> {
         self.readat(u_buf, count, 0).await
     }
 
-    async fn readat(&mut self, u_buf: UA, count: usize, _offset: u64) -> Result<usize> {
+    async fn readat(&self, u_buf: UA, count: usize, _offset: u64) -> Result<usize> {
         if count == 0 {
             return Ok(0);
         }
@@ -154,24 +158,19 @@ impl FileOps for PipeReader {
             .await
     }
 
-    async fn write(&mut self, _ctx: &mut FileCtx, _buf: UA, _count: usize) -> Result<usize> {
+    async fn write(&self, _ctx: &mut FileCtx, _buf: UA, _count: usize) -> Result<usize> {
         Err(KernelError::BadFd)
     }
 
-    async fn writeat(&mut self, _buf: UA, _count: usize, _offset: u64) -> Result<usize> {
+    async fn writeat(&self, _buf: UA, _count: usize, _offset: u64) -> Result<usize> {
         Err(KernelError::BadFd)
     }
 
-    async fn seek(&mut self, _ctx: &mut FileCtx, _pos: SeekFrom) -> Result<u64> {
+    async fn seek(&self, _ctx: &mut FileCtx, _pos: SeekFrom) -> Result<u64> {
         Err(KernelError::SeekPipe)
     }
 
-    async fn splice_into(
-        &mut self,
-        _ctx: &mut FileCtx,
-        kbuf: &KPipe,
-        count: usize,
-    ) -> Result<usize> {
+    async fn splice_into(&self, _ctx: &mut FileCtx, kbuf: &KPipe, count: usize) -> Result<usize> {
         self.do_read(async { Ok(kbuf.splice_from(&self.inner.buf, count).await) })
             .await
     }
@@ -242,19 +241,23 @@ impl FileOps for PipeWriter {
         })
     }
 
-    async fn read(&mut self, _ctx: &mut FileCtx, _buf: UA, _count: usize) -> Result<usize> {
+    fn has_cursor(&self) -> bool {
+        false
+    }
+
+    async fn read(&self, _ctx: &mut FileCtx, _buf: UA, _count: usize) -> Result<usize> {
         Err(KernelError::BadFd)
     }
 
-    async fn readat(&mut self, _buf: UA, _count: usize, _offset: u64) -> Result<usize> {
+    async fn readat(&self, _buf: UA, _count: usize, _offset: u64) -> Result<usize> {
         Err(KernelError::BadFd)
     }
 
-    async fn write(&mut self, _ctx: &mut FileCtx, u_buf: UA, count: usize) -> Result<usize> {
+    async fn write(&self, _ctx: &mut FileCtx, u_buf: UA, count: usize) -> Result<usize> {
         self.writeat(u_buf, count, 0).await
     }
 
-    async fn writeat(&mut self, u_buf: UA, count: usize, _offset: u64) -> Result<usize> {
+    async fn writeat(&self, u_buf: UA, count: usize, _offset: u64) -> Result<usize> {
         if count == 0 {
             return Ok(0);
         }
@@ -263,16 +266,11 @@ impl FileOps for PipeWriter {
             .await
     }
 
-    async fn seek(&mut self, _ctx: &mut FileCtx, _pos: SeekFrom) -> Result<u64> {
+    async fn seek(&self, _ctx: &mut FileCtx, _pos: SeekFrom) -> Result<u64> {
         Err(KernelError::SeekPipe)
     }
 
-    async fn splice_from(
-        &mut self,
-        _ctx: &mut FileCtx,
-        kbuf: &KPipe,
-        count: usize,
-    ) -> Result<usize> {
+    async fn splice_from(&self, _ctx: &mut FileCtx, kbuf: &KPipe, count: usize) -> Result<usize> {
         self.do_write(async { Ok(self.inner.buf.splice_from(kbuf, count).await) })
             .await
     }

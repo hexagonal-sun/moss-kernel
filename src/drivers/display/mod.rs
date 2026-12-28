@@ -104,12 +104,7 @@ struct FbFileOps;
 
 #[async_trait]
 impl FileOps for FbFileOps {
-    async fn readat(
-        &mut self,
-        buf: UA,
-        count: usize,
-        offset: u64,
-    ) -> libkernel::error::Result<usize> {
+    async fn readat(&self, buf: UA, count: usize, offset: u64) -> libkernel::error::Result<usize> {
         let display = system_display().ok_or(KernelError::Other("no display device"))?;
         let (width, height) = display.resolution();
         let fb_size = width * height * 4;
@@ -123,12 +118,7 @@ impl FileOps for FbFileOps {
         Ok(amount_to_read)
     }
 
-    async fn writeat(
-        &mut self,
-        buf: UA,
-        count: usize,
-        offset: u64,
-    ) -> libkernel::error::Result<usize> {
+    async fn writeat(&self, buf: UA, count: usize, offset: u64) -> libkernel::error::Result<usize> {
         let display = system_display().ok_or(KernelError::Other("no display device"))?;
         let (width, height) = display.resolution();
         let fb_size = width * height * 4;
@@ -159,7 +149,7 @@ impl FileOps for FbFileOps {
     }
 
     async fn ioctl(
-        &mut self,
+        &self,
         _ctx: &mut FileCtx,
         request: usize,
         _argp: usize,

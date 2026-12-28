@@ -7,7 +7,7 @@ use crate::{
         signal::{InterruptResult, Interruptable},
     },
     sched::current_work,
-    sync::SpinLock,
+    sync::{Mutex, SpinLock},
 };
 use alloc::{boxed::Box, sync::Arc};
 use async_trait::async_trait;
@@ -43,6 +43,7 @@ pub struct Tty {
     console: Arc<dyn Console>,
     meta: Arc<SpinLock<TtyMetadata>>,
     input_cooker: Arc<SpinLock<TtyInputCooker>>,
+    write_lock: Mutex<()>,
 }
 
 impl Tty {
@@ -53,6 +54,7 @@ impl Tty {
             console: console.clone(),
             meta: meta.clone(),
             input_cooker: Arc::new(SpinLock::new(TtyInputCooker::new(console.clone(), meta)?)),
+            write_lock: Mutex::new(()),
         };
 
         let tty_as_handler: Arc<dyn TtyInputHandler> = this.input_cooker.clone();
@@ -62,7 +64,7 @@ impl Tty {
         Ok(this)
     }
 
-    fn process_and_write_chunk(&mut self, chunk: &[u8]) {
+    fn process_and_write_chunk(&self, chunk: &[u8]) {
         let termios_flags = self.meta.lock_save_irq().termios.c_oflag;
 
         if !termios_flags.contains(TermiosOutputFlags::OPOST) {
@@ -86,11 +88,15 @@ impl Tty {
 
 #[async_trait]
 impl FileOps for Tty {
-    async fn read(&mut self, _ctx: &mut FileCtx, usr_buf: UA, count: usize) -> Result<usize> {
+    fn has_cursor(&self) -> bool {
+        false
+    }
+
+    async fn read(&self, _ctx: &mut FileCtx, usr_buf: UA, count: usize) -> Result<usize> {
         self.readat(usr_buf, count, 0).await
     }
 
-    async fn readat(&mut self, usr_buf: UA, count: usize, _offset: u64) -> Result<usize> {
+    async fn readat(&self, usr_buf: UA, count: usize, _offset: u64) -> Result<usize> {
         let (cooked_pipe, eof_fut) = {
             let cooker = self.input_cooker.lock_save_irq();
 
@@ -137,11 +143,15 @@ impl FileOps for Tty {
         })
     }
 
-    async fn write(&mut self, _ctx: &mut FileCtx, ptr: UA, count: usize) -> Result<usize> {
+    async fn write(&self, _ctx: &mut FileCtx, ptr: UA, count: usize) -> Result<usize> {
         self.writeat(ptr, count, 0).await
     }
 
-    async fn writeat(&mut self, mut ptr: UA, count: usize, _offset: u64) -> Result<usize> {
+    async fn writeat(&self, mut ptr: UA, count: usize, _offset: u64) -> Result<usize> {
+        // Ensure that each write operation is atomic to prevent chunks from getting jumbled under
+        // concurrent writes
+        let _guard = self.write_lock.lock().await;
+
         const CHUNK_SZ: usize = 128;
 
         let mut remaining = count;
@@ -170,7 +180,7 @@ impl FileOps for Tty {
         Box::pin(async { Ok(()) })
     }
 
-    async fn ioctl(&mut self, _ctx: &mut FileCtx, request: usize, argp: usize) -> Result<usize> {
+    async fn ioctl(&self, _ctx: &mut FileCtx, request: usize, argp: usize) -> Result<usize> {
         match request {
             TIOCGWINSZ => {
                 let sz = self.meta.lock_save_irq().winsz;
@@ -244,11 +254,14 @@ impl FileOps for Tty {
     }
 
     async fn splice_from(
-        &mut self,
+        &self,
         _ctx: &mut FileCtx,
         kbuf: &KPipe,
         mut count: usize,
     ) -> Result<usize> {
+        // Prevent chunks from getting jumbled with concurrent writes
+        let _guard = self.write_lock.lock().await;
+
         let mut buf = [0; 32];
         let mut total_bytes_read = 0;
 
@@ -268,7 +281,7 @@ impl FileOps for Tty {
         Ok(total_bytes_read)
     }
 
-    async fn seek(&mut self, _ctx: &mut FileCtx, _pos: SeekFrom) -> Result<u64> {
+    async fn seek(&self, _ctx: &mut FileCtx, _pos: SeekFrom) -> Result<u64> {
         Err(KernelError::SeekPipe)
     }
 }

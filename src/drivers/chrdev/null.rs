@@ -22,12 +22,12 @@ struct NullFileOps;
 
 #[async_trait]
 impl FileOps for NullFileOps {
-    async fn readat(&mut self, _buf: UA, _count: usize, _offset: u64) -> Result<usize> {
+    async fn readat(&self, _buf: UA, _count: usize, _offset: u64) -> Result<usize> {
         // EOF
         Ok(0)
     }
 
-    async fn writeat(&mut self, _buf: UA, count: usize, _offset: u64) -> Result<usize> {
+    async fn writeat(&self, _buf: UA, count: usize, _offset: u64) -> Result<usize> {
         // Pretend we wrote everything successfully.
         Ok(count)
     }
