@@ -49,7 +49,9 @@ impl FileOps for PidFile {
         Some("anon_inode:[pidfd]")
     }
 
-    fn has_cursor(&self) -> bool { false }
+    fn has_cursor(&self) -> bool {
+        false
+    }
 
     async fn readat(&self, _buf: UA, _count: usize, _offset: u64) -> Result<usize> {
         Err(KernelError::InvalidValue)

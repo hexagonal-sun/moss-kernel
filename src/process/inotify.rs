@@ -222,7 +222,7 @@ impl FileOps for Inotify {
     }
 
     async fn read(&self, ctx: &mut FileCtx, buf: UA, count: usize) -> Result<usize> {
-        self.read_impl(buf, count, ctx.flags.contains(OpenFlags::O_NONBLOCK))
+        self.read_impl(buf, count, ctx.flags().contains(OpenFlags::O_NONBLOCK))
             .await
     }
 
@@ -246,7 +246,7 @@ impl FileOps for Inotify {
         })
     }
 
-    async fn release(&self, _ctx: &FileCtx) -> Result<()> {
+    async fn release(&self) -> Result<()> {
         self.release_all_watches().await;
         Ok(())
     }

@@ -25,7 +25,7 @@ pub async fn sys_recvfrom(
         log::warn!("sys_recvfrom: flags parameter is not supported yet: {flags}");
     }
 
-    let (ops, mut ctx) = file.lock().await;
+    let ops = file.ops();
     let socket = ops.as_socket().ok_or(KernelError::NotASocket)?;
     let flags = RecvFlags::from_bits(flags as u32).unwrap_or(RecvFlags::empty());
     let socket_addr = if !addr.is_null() {
@@ -34,9 +34,7 @@ pub async fn sys_recvfrom(
     } else {
         None
     };
-    let (message_len, recv_addr) = socket
-        .recvfrom(&mut ctx, buf, len, flags, socket_addr)
-        .await?;
+    let (message_len, recv_addr) = socket.recvfrom(buf, len, flags, socket_addr).await?;
     if let Some(recv_addr) = recv_addr
         && addr.is_null()
     {

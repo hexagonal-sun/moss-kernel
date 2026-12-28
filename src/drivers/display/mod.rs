@@ -2,7 +2,7 @@ use crate::drivers::fs::dev::devfs;
 use crate::drivers::init::PlatformBus;
 use crate::drivers::{CharDriver, DriverManager, OpenableDevice, ReservedMajors};
 use crate::fs::fops::FileOps;
-use crate::fs::open_file::{FileCtx, OpenFile};
+use crate::fs::open_file::OpenFile;
 use crate::kernel_driver;
 use crate::memory::uaccess::{copy_from_user_slice, copy_to_user_slice};
 use crate::sync::OnceLock;
@@ -148,12 +148,7 @@ impl FileOps for FbFileOps {
         Box::pin(async { Ok(()) })
     }
 
-    async fn ioctl(
-        &self,
-        _ctx: &mut FileCtx,
-        request: usize,
-        _argp: usize,
-    ) -> libkernel::error::Result<usize> {
+    async fn ioctl(&self, request: usize, _argp: usize) -> libkernel::error::Result<usize> {
         const FBIOGET_VSCREENINFO: usize = 0x4600;
         const FBIOPUT_VSCREENINFO: usize = 0x4601;
         const FBIOGET_FSCREENINFO: usize = 0x4602;

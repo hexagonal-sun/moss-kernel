@@ -202,7 +202,7 @@ impl Future for SignalFdWait {
 #[async_trait::async_trait]
 impl FileOps for SignalFd {
     async fn read(&self, ctx: &mut FileCtx, buf: UA, count: usize) -> Result<usize> {
-        self.read_impl(buf, count, ctx.flags.contains(OpenFlags::O_NONBLOCK))
+        self.read_impl(buf, count, ctx.flags().contains(OpenFlags::O_NONBLOCK))
             .await
     }
 
@@ -276,6 +276,7 @@ pub async fn sys_signalfd4(
             .insert_with_flags(file, fd_flags)?;
         Ok(fd.0 as usize)
     } else {
+        // The flags only apply when creating a signalfd, so ignore them here
         let fd = Fd(fd);
         let file_arc = ctx
             .shared()
@@ -284,21 +285,11 @@ pub async fn sys_signalfd4(
             .get(fd)
             .ok_or(KernelError::BadFd)?;
 
-        {
-            let (ops, mut file_ctx) = file_arc.lock().await;
-            let signalfd = ops.as_signalfd().ok_or(KernelError::InvalidValue)?;
-            signalfd.set_mask(mask);
-            if file_flags.contains(OpenFlags::O_NONBLOCK) {
-                file_ctx.flags.insert(OpenFlags::O_NONBLOCK);
-            }
-        }
-
-        if !fd_flags.is_empty() {
-            ctx.shared()
-                .fd_table
-                .lock_save_irq()
-                .add_flags(fd, fd_flags)?;
-        }
+        let signalfd = file_arc
+            .ops()
+            .as_signalfd()
+            .ok_or(KernelError::InvalidValue)?;
+        signalfd.set_mask(mask);
 
         Ok(fd.0 as usize)
     }

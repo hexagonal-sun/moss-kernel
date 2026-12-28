@@ -48,14 +48,12 @@ pub trait SocketOps: Send + Sync {
 
     async fn recv(
         &self,
-        ctx: &mut FileCtx,
         buf: UA,
         count: usize,
         flags: RecvFlags,
     ) -> libkernel::error::Result<(usize, Option<SockAddr>)>;
     async fn recvfrom(
         &self,
-        ctx: &mut FileCtx,
         buf: UA,
         count: usize,
         flags: RecvFlags,
@@ -63,14 +61,12 @@ pub trait SocketOps: Send + Sync {
     ) -> libkernel::error::Result<(usize, Option<SockAddr>)>;
     async fn send(
         &self,
-        ctx: &mut FileCtx,
         buf: UA,
         count: usize,
         flags: SendFlags,
     ) -> libkernel::error::Result<usize>;
     async fn sendto(
         &self,
-        ctx: &mut FileCtx,
         buf: UA,
         count: usize,
         flags: SendFlags,
@@ -95,11 +91,11 @@ where
 
     async fn read(
         &self,
-        ctx: &mut FileCtx,
+        _ctx: &mut FileCtx,
         buf: UA,
         count: usize,
     ) -> libkernel::error::Result<usize> {
-        self.recv(ctx, buf, count, RecvFlags::empty())
+        self.recv(buf, count, RecvFlags::empty())
             .await
             .map(|(len, _)| len)
     }
@@ -115,11 +111,11 @@ where
 
     async fn write(
         &self,
-        ctx: &mut FileCtx,
+        _ctx: &mut FileCtx,
         buf: UA,
         count: usize,
     ) -> libkernel::error::Result<usize> {
-        self.send(ctx, buf, count, SendFlags::empty()).await
+        self.send(buf, count, SendFlags::empty()).await
     }
 
     async fn writeat(

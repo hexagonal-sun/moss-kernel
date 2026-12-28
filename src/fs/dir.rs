@@ -17,10 +17,10 @@ use super::{fops::FileOps, open_file::FileCtx};
 
 /// A stateful, peekable iterator for reading directory entries.
 ///
-/// This struct holds a lock on the `OpenFileInner` for its entire lifetime,
-/// ensuring that directory reading is a serialized.
+/// This struct borrows the open file's locked cursor for its entire lifetime,
+/// ensuring that directory reading is serialized.
 pub struct OpenFileDirIter<'a> {
-    file_state: &'a mut FileCtx,
+    pos: &'a mut u64,
     stream: Box<dyn DirStream>,
     // Cache the next entry, for peekability.
     next: Option<Dirent>,
@@ -39,7 +39,7 @@ impl<'a> OpenFileDirIter<'a> {
         self.next = self.stream.next_entry().await?;
 
         if let Some(ret) = ret.as_ref() {
-            self.file_state.pos = ret.offset;
+            *self.pos = ret.offset;
         }
 
         Ok(ret)
@@ -81,11 +81,11 @@ impl FileOps for DirFile {
             return Err(FsError::NotADirectory.into());
         }
 
-        let mut stream = self.inode.readdir(ctx.pos).await?;
+        let mut stream = self.inode.readdir(*ctx.pos()).await?;
         let next = stream.next_entry().await?;
 
         Ok(OpenFileDirIter {
-            file_state: ctx,
+            pos: ctx.pos(),
             stream,
             next,
         })
@@ -141,9 +141,9 @@ pub async fn sys_getdents64(ctx: &ProcessCtx, fd: Fd, mut ubuf: UA, size: u32) -
         .get(fd)
         .ok_or(KernelError::BadFd)?;
 
-    let (ops, mut ctx) = file.lock().await;
+    let mut ctx = file.ctx().await;
 
-    let mut entries_iter = ops.readdir(&mut ctx).await?;
+    let mut entries_iter = file.ops().readdir(&mut ctx).await?;
 
     let mut bytes_written = 0;
 

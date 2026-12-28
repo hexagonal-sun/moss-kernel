@@ -1,17 +1,19 @@
 use super::fops::FileOps;
 use crate::{
+    kernel::kpipe::KPipe,
     process::fd_table::select::PollFlags,
     sync::{AsyncMutexGuard, Mutex},
 };
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::{
+    cmp::min,
     future,
     pin::Pin,
     sync::atomic::{AtomicU32, Ordering},
     task::Poll,
 };
 use libkernel::{
-    error::Result,
+    error::{KernelError, Result},
     fs::{Inode, OpenFlags, path::Path, pathbuf::PathBuf},
 };
 
@@ -24,29 +26,16 @@ pub struct FileCtx<'a> {
 enum Pos<'a> {
     /// The file's own cursor. Changes persist.
     Cursor(AsyncMutexGuard<'a, u64>),
-    /// An unpersisted position only relevant to this context
-    Temp(u64),
+    /// A position private to this context. Changes don't affect the file.
+    /// Files without a cursor use `Offset(0)`.
+    Offset(u64),
 }
 
-impl<'a> FileCtx<'a> {
-    fn new_with_cursor(file: &'a OpenFile, cursor: AsyncMutexGuard<'a, u64>) -> Self {
-        Self {
-            flags: file.flags(),
-            cursor: Pos::Cursor(cursor),
-        }
-    }
-
-    pub fn new_with_temp_offset(file: &'a OpenFile, offset: u64) -> Self {
-        Self {
-            flags: file.flags(),
-            cursor: Pos::Temp(offset),
-        }
-    }
-
+impl FileCtx<'_> {
     pub fn pos(&mut self) -> &mut u64 {
         match &mut self.cursor {
             Pos::Cursor(guard) => &mut *guard,
-            Pos::Temp(v) => v,
+            Pos::Offset(v) => v,
         }
     }
 
@@ -114,14 +103,36 @@ impl OpenFile {
         self.ops.as_ref()
     }
 
-    /// Locks the cursor if `Self::has_cursor` returns true
-    pub async fn lock(&self) -> FileCtx<'_> {
-        if self.ops.has_cursor() {
-            let guard = self.pos.lock().await;
-            FileCtx::new_with_cursor(self, guard)
+    /// Continues from the file's current position, as `read` and `write` do.
+    ///
+    /// If the file has a cursor, the internal lock on it will be acquired.
+    /// Files lacking a cursor (such as pipes) are lock-free (to obtain a context)
+    /// so [`FileCtx::pos`] will return a placeholder
+    pub async fn ctx(&self) -> FileCtx<'_> {
+        let cursor = if self.ops.has_cursor() {
+            Pos::Cursor(self.pos.lock().await)
         } else {
-            FileCtx::new_with_temp_offset(self, 0)
+            Pos::Offset(0)
+        };
+        FileCtx {
+            flags: self.flags(),
+            cursor,
         }
+    }
+
+    /// Creates a context with the given offset.
+    /// The file's own cursor is not locked or changed.
+    ///
+    /// Fails with `ESPIPE` if the file isn't seekable,
+    /// such as a pipe, socket or tty.
+    pub fn at_offset(&self, offset: u64) -> Result<FileCtx<'_>> {
+        if !self.ops.has_cursor() {
+            return Err(KernelError::SeekPipe);
+        }
+        Ok(FileCtx {
+            flags: self.flags(),
+            cursor: Pos::Offset(offset),
+        })
     }
 
     pub async fn poll(
@@ -173,5 +184,56 @@ impl OpenFile {
                 Poll::Ready(Ok(flags))
             }
         })
+    }
+}
+
+/// Copies up to `count` bytes from `reader` to `writer`,
+/// advancing both contexts by the number of bytes written.
+pub async fn copy_between(
+    reader: &OpenFile,
+    reader_ctx: &mut FileCtx<'_>,
+    writer: &OpenFile,
+    writer_ctx: &mut FileCtx<'_>,
+    count: usize,
+) -> Result<usize> {
+    let kpipe = KPipe::new()?;
+    let start = *reader_ctx.pos();
+    let mut total_written = 0;
+    let mut error = None;
+
+    'copy: while total_written < count {
+        let chunk_sz = min(kpipe.capacity().get(), count - total_written);
+
+        let mut to_write = match reader.ops().splice_into(reader_ctx, &kpipe, chunk_sz).await {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(e) => {
+                error = Some(e);
+                break;
+            }
+        };
+
+        while to_write > 0 {
+            match writer.ops().splice_from(writer_ctx, &kpipe, to_write).await {
+                Ok(written) => {
+                    to_write -= written;
+                    total_written += written;
+                }
+                Err(e) => {
+                    error = Some(e);
+                    break 'copy;
+                }
+            }
+        }
+    }
+
+    // A failed write can leave the reader past bytes that never reached the
+    // output, so move it back to match what was written.
+    *reader_ctx.pos() = start + total_written as u64;
+
+    // Only fail if no bytes were transferred
+    match error {
+        Some(e) if total_written == 0 => Err(e),
+        _ => Ok(total_written),
     }
 }

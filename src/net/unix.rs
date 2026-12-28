@@ -1,4 +1,3 @@
-use crate::fs::open_file::FileCtx;
 use crate::kernel::kpipe::KPipe;
 use crate::memory::uaccess::{copy_from_user_slice, copy_to_user_slice};
 use crate::net::sops::{RecvFlags, SendFlags};
@@ -296,7 +295,6 @@ impl SocketOps for UnixSocket {
 
     async fn recv(
         &self,
-        _ctx: &mut FileCtx,
         buf: UA,
         count: usize,
         _flags: RecvFlags,
@@ -315,23 +313,16 @@ impl SocketOps for UnixSocket {
 
     async fn recvfrom(
         &self,
-        ctx: &mut FileCtx,
         buf: UA,
         count: usize,
         flags: RecvFlags,
         _addr: Option<SockAddr>,
     ) -> Result<(usize, Option<SockAddr>)> {
-        let n = self.recv(ctx, buf, count, flags).await?;
+        let n = self.recv(buf, count, flags).await?;
         Ok(n)
     }
 
-    async fn send(
-        &self,
-        _ctx: &mut FileCtx,
-        buf: UA,
-        count: usize,
-        _flags: SendFlags,
-    ) -> Result<usize> {
+    async fn send(&self, buf: UA, count: usize, _flags: SendFlags) -> Result<usize> {
         if count == 0 {
             return Ok(0);
         }
@@ -360,7 +351,6 @@ impl SocketOps for UnixSocket {
 
     async fn sendto(
         &self,
-        _ctx: &mut FileCtx,
         buf: UA,
         count: usize,
         _flags: SendFlags,

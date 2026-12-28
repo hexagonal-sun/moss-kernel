@@ -49,21 +49,27 @@ pub trait FileOps: Send + Sync {
     /// Reads data from the current file position into `buf`.
     /// The file's cursor is advanced by the number of bytes read.
     async fn read(&self, ctx: &mut FileCtx, buf: UA, count: usize) -> Result<usize> {
-        let total_bytes_read = self.readat(buf, count, ctx.pos).await?;
-        ctx.pos += total_bytes_read as u64;
+        let total_bytes_read = self.readat(buf, count, *ctx.pos()).await?;
+        *ctx.pos() += total_bytes_read as u64;
         Ok(total_bytes_read)
     }
 
+    /// Reads up to `count` bytes at `offset` into `buf`.
+    /// Doesn't use or move the file's cursor.
     async fn readat(&self, buf: UA, count: usize, offset: u64) -> Result<usize>;
 
     /// Writes data from `buf` to the current file position.
     /// The file's cursor is advanced by the number of bytes written.
+    ///
+    /// Regular files opened with `O_APPEND` write at the end of the file instead.
     async fn write(&self, ctx: &mut FileCtx, buf: UA, count: usize) -> Result<usize> {
-        let total_bytes_written = self.writeat(buf, count, ctx.pos).await?;
-        ctx.pos += total_bytes_written as u64;
+        let total_bytes_written = self.writeat(buf, count, *ctx.pos()).await?;
+        *ctx.pos() += total_bytes_written as u64;
         Ok(total_bytes_written)
     }
 
+    /// Writes up to `count` bytes from `buf` at `offset`.
+    /// Doesn't use or move the file's cursor.
     async fn writeat(&self, buf: UA, count: usize, offset: u64) -> Result<usize>;
 
     async fn readv(&self, ctx: &mut FileCtx, iovecs: &[IoVec]) -> Result<usize> {
@@ -105,35 +111,43 @@ pub trait FileOps: Send + Sync {
     }
 
     /// Performs a device-specific control operation.
-    async fn ioctl(&self, _ctx: &mut FileCtx, _request: usize, _argp: usize) -> Result<usize> {
+    async fn ioctl(&self, _request: usize, _argp: usize) -> Result<usize> {
         // ENOTTY is the standard error for "ioctl not supported by this file type".
         Err(KernelError::NotATty)
     }
 
     /// Truncate a file to a specified length
-    async fn truncate(&self, _ctx: &FileCtx, _new_size: usize) -> Result<()> {
+    async fn truncate(&self, _new_size: usize) -> Result<()> {
         Err(KernelError::InvalidValue)
     }
 
     /// Flushes any pending writes to the hardware.
-    async fn flush(&self, _ctx: &FileCtx) -> Result<()> {
+    async fn flush(&self) -> Result<()> {
         Ok(())
     }
 
     /// Called just before the final reference to the file is going to be
     /// dropped. Allows for any cleanup in an async context.
-    async fn release(&self, _ctx: &FileCtx) -> Result<()> {
+    async fn release(&self) -> Result<()> {
         Ok(())
     }
 
+    /// Moves up to `count` bytes from this file into `buf`, advancing the
+    /// position.
     async fn splice_into(&self, _ctx: &mut FileCtx, _buf: &KPipe, _count: usize) -> Result<usize> {
         Err(KernelError::InvalidValue)
     }
 
+    /// Moves up to `count` bytes from `buf` into this file, advancing the
+    /// position.
     async fn splice_from(&self, _ctx: &mut FileCtx, _buf: &KPipe, _count: usize) -> Result<usize> {
         Err(KernelError::InvalidValue)
     }
 
+    /// Whether this file has a position that `read`, `write` and `seek` share.
+    ///
+    /// Returning false allows for ops to proceed in parallel for non-cursor files
+    /// such as pipes and sockets.
     fn has_cursor(&self) -> bool {
         true
     }

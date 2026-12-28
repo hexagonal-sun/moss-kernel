@@ -55,7 +55,7 @@ impl FileOps for MemFd {
         Ok(count)
     }
 
-    async fn truncate(&self, _ctx: &FileCtx, new_size: usize) -> libkernel::error::Result<()> {
+    async fn truncate(&self, new_size: usize) -> libkernel::error::Result<()> {
         let mut data = self.data.lock().await;
         data.resize(new_size, 0);
         Ok(())
@@ -71,13 +71,13 @@ impl FileOps for MemFd {
         }
 
         let size = self.data.lock().await.len() as u64;
-        ctx.pos = match pos {
+        *ctx.pos() = match pos {
             SeekFrom::Start(x) => x,
             SeekFrom::End(x) => saturating_add_signed(size, x),
-            SeekFrom::Current(x) => saturating_add_signed(ctx.pos, x),
+            SeekFrom::Current(x) => saturating_add_signed(*ctx.pos(), x),
         };
 
-        Ok(ctx.pos)
+        Ok(*ctx.pos())
     }
 }
 

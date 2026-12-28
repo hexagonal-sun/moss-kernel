@@ -174,8 +174,7 @@ impl FileDescriptorTable {
             if let Some(fd) = self.remove(Fd(fd as _))
                 && let Some(file) = Arc::into_inner(fd)
             {
-                let (ops, ctx) = file.lock().await;
-                let _ = ops.release(&ctx).await;
+                let _ = file.ops().release().await;
             }
         }
     }

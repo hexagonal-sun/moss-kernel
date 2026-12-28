@@ -474,5 +474,5 @@ fn main() {
         );
         std::process::exit(1);
     }
-    println!("All tests passed in {} ms", (end - start).as_millis());
+    println!("All {executed} tests passed in {} ms", (end - start).as_millis());
 }

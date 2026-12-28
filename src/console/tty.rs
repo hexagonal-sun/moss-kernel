@@ -180,7 +180,7 @@ impl FileOps for Tty {
         Box::pin(async { Ok(()) })
     }
 
-    async fn ioctl(&self, _ctx: &mut FileCtx, request: usize, argp: usize) -> Result<usize> {
+    async fn ioctl(&self, request: usize, argp: usize) -> Result<usize> {
         match request {
             TIOCGWINSZ => {
                 let sz = self.meta.lock_save_irq().winsz;
@@ -249,7 +249,7 @@ impl FileOps for Tty {
         }
     }
 
-    async fn flush(&self, _ctx: &FileCtx) -> Result<()> {
+    async fn flush(&self) -> Result<()> {
         Ok(())
     }
 
