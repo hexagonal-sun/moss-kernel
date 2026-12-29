@@ -983,3 +983,51 @@ fn test_getcwd_buffer_too_small() {
 }
 
 register_test!(test_getcwd_buffer_too_small);
+
+fn test_sendfile_offset() {
+    let path = "/tmp/sendfile_offset_test";
+    fs::write(path, "hello world").unwrap();
+    let mut file = File::open(path).unwrap();
+    let (mut rx, tx) = std::io::pipe().unwrap();
+
+    let mut offset = 6;
+    let sent = unsafe { libc::sendfile(tx.as_raw_fd(), file.as_raw_fd(), &mut offset, 3) };
+    assert_eq!(sent, 3);
+    assert_eq!(offset, 9);
+
+    let mut buf = [0; 3];
+    rx.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"wor");
+    // An explicit offset leaves the file's own position alone.
+    assert_eq!(file.stream_position().unwrap(), 0);
+    fs::remove_file(path).unwrap();
+}
+
+register_test!(test_sendfile_offset);
+
+fn test_sendfile_broken_pipe() {
+    let path = "/tmp/sendfile_broken_pipe_test";
+    let size = 200_000;
+    fs::write(path, vec![0; size]).unwrap();
+    let mut file = File::open(path).unwrap();
+    let (mut rx, tx) = std::io::pipe().unwrap();
+    let (in_fd, out_fd) = (file.as_raw_fd(), tx.as_raw_fd());
+    let send = || unsafe { libc::sendfile(out_fd, in_fd, std::ptr::null_mut(), size) };
+
+    // Take some of the data, then close the read end part way through the copy.
+    let reader = thread::spawn(move || rx.read_exact(&mut [0; 1000]).unwrap());
+    let sent = send();
+    reader.join().unwrap();
+    assert!((1000..size as isize).contains(&sent));
+    assert_eq!(file.stream_position().unwrap(), sent as u64);
+
+    assert_eq!(send(), -1);
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::EPIPE)
+    );
+    assert_eq!(file.stream_position().unwrap(), sent as u64);
+    fs::remove_file(path).unwrap();
+}
+
+register_test!(test_sendfile_broken_pipe);
