@@ -123,7 +123,7 @@ pub async fn sys_pselect6(
 
             read_fds.push((
                 Box::pin(async move {
-                    let (ops, _) = &mut *file.lock().await;
+                    let ops = file.ops();
 
                     ops.poll_read_ready().await
                 }),
@@ -142,7 +142,7 @@ pub async fn sys_pselect6(
 
             write_fds.push((
                 Box::pin(async move {
-                    let (ops, _) = &mut *file.lock().await;
+                    let ops = file.ops();
 
                     ops.poll_write_ready().await
                 }),

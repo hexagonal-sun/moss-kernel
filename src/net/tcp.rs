@@ -1,6 +1,5 @@
 use crate::arch::ArchImpl;
 use crate::fs::fops::FileOps;
-use crate::fs::open_file::FileCtx;
 use crate::net::sops::{RecvFlags, SendFlags, SocketOps};
 use crate::net::{ShutdownHow, SockAddr, process_packets, sockets};
 use crate::sync::SpinLock;
@@ -90,8 +89,7 @@ impl SocketOps for TcpSocket {
     }
 
     async fn recv(
-        &mut self,
-        _ctx: &mut FileCtx,
+        &self,
         _buf: UA,
         _count: usize,
         _flags: RecvFlags,
@@ -100,8 +98,7 @@ impl SocketOps for TcpSocket {
     }
 
     async fn recvfrom(
-        &mut self,
-        _ctx: &mut FileCtx,
+        &self,
         _buf: UA,
         _count: usize,
         _flags: RecvFlags,
@@ -111,8 +108,7 @@ impl SocketOps for TcpSocket {
     }
 
     async fn send(
-        &mut self,
-        _ctx: &mut FileCtx,
+        &self,
         _buf: UA,
         _count: usize,
         _flags: SendFlags,
@@ -121,8 +117,7 @@ impl SocketOps for TcpSocket {
     }
 
     async fn sendto(
-        &mut self,
-        _ctx: &mut FileCtx,
+        &self,
         _buf: UA,
         _count: usize,
         _flags: SendFlags,

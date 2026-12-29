@@ -17,10 +17,10 @@ use super::{fops::FileOps, open_file::FileCtx};
 
 /// A stateful, peekable iterator for reading directory entries.
 ///
-/// This struct holds a lock on the `OpenFileInner` for its entire lifetime,
-/// ensuring that directory reading is a serialized.
+/// This struct borrows the open file's locked cursor for its entire lifetime,
+/// ensuring that directory reading is serialized.
 pub struct OpenFileDirIter<'a> {
-    file_state: &'a mut FileCtx,
+    pos: &'a mut u64,
     stream: Box<dyn DirStream>,
     // Cache the next entry, for peekability.
     next: Option<Dirent>,
@@ -39,7 +39,7 @@ impl<'a> OpenFileDirIter<'a> {
         self.next = self.stream.next_entry().await?;
 
         if let Some(ret) = ret.as_ref() {
-            self.file_state.pos = ret.offset;
+            *self.pos = ret.offset;
         }
 
         Ok(ret)
@@ -60,32 +60,32 @@ impl DirFile {
 
 #[async_trait]
 impl FileOps for DirFile {
-    async fn read(&mut self, _ctx: &mut FileCtx, _buf: UA, _count: usize) -> Result<usize> {
+    async fn read(&self, _ctx: &mut FileCtx, _buf: UA, _count: usize) -> Result<usize> {
         Err(FsError::IsADirectory.into())
     }
 
-    async fn readat(&mut self, _buf: UA, _count: usize, _offset: u64) -> Result<usize> {
+    async fn readat(&self, _buf: UA, _count: usize, _offset: u64) -> Result<usize> {
         Err(FsError::IsADirectory.into())
     }
 
-    async fn write(&mut self, _ctx: &mut FileCtx, _buf: UA, _count: usize) -> Result<usize> {
+    async fn write(&self, _ctx: &mut FileCtx, _buf: UA, _count: usize) -> Result<usize> {
         Err(FsError::IsADirectory.into())
     }
 
-    async fn writeat(&mut self, _buf: UA, _count: usize, _offset: u64) -> Result<usize> {
+    async fn writeat(&self, _buf: UA, _count: usize, _offset: u64) -> Result<usize> {
         Err(FsError::IsADirectory.into())
     }
 
-    async fn readdir<'a>(&'a mut self, ctx: &'a mut FileCtx) -> Result<OpenFileDirIter<'a>> {
+    async fn readdir<'a>(&'a self, ctx: &'a mut FileCtx) -> Result<OpenFileDirIter<'a>> {
         if self.inode.getattr().await?.file_type != FileType::Directory {
             return Err(FsError::NotADirectory.into());
         }
 
-        let mut stream = self.inode.readdir(ctx.pos).await?;
+        let mut stream = self.inode.readdir(*ctx.pos()).await?;
         let next = stream.next_entry().await?;
 
         Ok(OpenFileDirIter {
-            file_state: ctx,
+            pos: ctx.pos(),
             stream,
             next,
         })
@@ -141,9 +141,9 @@ pub async fn sys_getdents64(ctx: &ProcessCtx, fd: Fd, mut ubuf: UA, size: u32) -
         .get(fd)
         .ok_or(KernelError::BadFd)?;
 
-    let (ops, ctx) = &mut *file.lock().await;
+    let mut ctx = file.ctx().await;
 
-    let mut entries_iter = ops.readdir(ctx).await?;
+    let mut entries_iter = file.ops().readdir(&mut ctx).await?;
 
     let mut bytes_written = 0;
 

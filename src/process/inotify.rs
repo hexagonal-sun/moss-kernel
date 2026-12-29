@@ -160,19 +160,19 @@ impl Inotify {
         }
     }
 
-    async fn add_watch(&mut self, inode: Arc<dyn Inode>, mask: u32) -> Result<i32> {
+    async fn add_watch(&self, inode: Arc<dyn Inode>, mask: u32) -> Result<i32> {
         self.inner.add_watch(inode, mask).await
     }
 
-    async fn rm_watch(&mut self, wd: i32) -> Result<()> {
+    async fn rm_watch(&self, wd: i32) -> Result<()> {
         self.inner.rm_watch(wd).await
     }
 
-    async fn release_all_watches(&mut self) {
+    async fn release_all_watches(&self) {
         self.inner.release_all_watches().await;
     }
 
-    async fn read_impl(&mut self, buf: UA, count: usize, nonblock: bool) -> Result<usize> {
+    async fn read_impl(&self, buf: UA, count: usize, nonblock: bool) -> Result<usize> {
         if count < size_of::<InotifyEvent>() {
             return Err(KernelError::InvalidValue);
         }
@@ -217,16 +217,20 @@ impl Inotify {
 
 #[async_trait]
 impl FileOps for Inotify {
-    async fn read(&mut self, ctx: &mut FileCtx, buf: UA, count: usize) -> Result<usize> {
-        self.read_impl(buf, count, ctx.flags.contains(OpenFlags::O_NONBLOCK))
+    fn has_cursor(&self) -> bool {
+        false
+    }
+
+    async fn read(&self, ctx: &mut FileCtx, buf: UA, count: usize) -> Result<usize> {
+        self.read_impl(buf, count, ctx.flags().contains(OpenFlags::O_NONBLOCK))
             .await
     }
 
-    async fn readat(&mut self, buf: UA, count: usize, _offset: u64) -> Result<usize> {
+    async fn readat(&self, buf: UA, count: usize, _offset: u64) -> Result<usize> {
         self.read_impl(buf, count, false).await
     }
 
-    async fn writeat(&mut self, _buf: UA, _count: usize, _offset: u64) -> Result<usize> {
+    async fn writeat(&self, _buf: UA, _count: usize, _offset: u64) -> Result<usize> {
         Err(KernelError::InvalidValue)
     }
 
@@ -242,12 +246,12 @@ impl FileOps for Inotify {
         })
     }
 
-    async fn release(&mut self, _ctx: &FileCtx) -> Result<()> {
+    async fn release(&self) -> Result<()> {
         self.release_all_watches().await;
         Ok(())
     }
 
-    fn as_inotify(&mut self) -> Option<&mut crate::process::inotify::Inotify> {
+    fn as_inotify(&self) -> Option<&crate::process::inotify::Inotify> {
         Some(self)
     }
 }
@@ -584,7 +588,7 @@ pub async fn sys_inotify_add_watch(
         .get(fd)
         .ok_or(KernelError::BadFd)?;
 
-    let (ops, _) = &mut *inotify_file.lock().await;
+    let ops = inotify_file.ops();
     let inotify = ops.as_inotify().ok_or(KernelError::InvalidValue)?;
 
     Ok(inotify.add_watch(inode, mask).await? as usize)
@@ -598,7 +602,7 @@ pub async fn sys_inotify_rm_watch(ctx: &ProcessCtx, fd: Fd, wd: i32) -> Result<u
         .get(fd)
         .ok_or(KernelError::BadFd)?;
 
-    let (ops, _) = &mut *inotify_file.lock().await;
+    let ops = inotify_file.ops();
     let inotify = ops.as_inotify().ok_or(KernelError::InvalidValue)?;
     inotify.rm_watch(wd).await?;
 

@@ -44,15 +44,15 @@ pub async fn sys_sendto(
         log::warn!("sys_sendto: flags parameter is not supported yet: {flags}");
     }
 
-    let (ops, ctx) = &mut *file.lock().await;
+    let ops = file.ops();
     let socket = ops
         .as_socket()
         .ok_or(libkernel::error::KernelError::NotASocket)?;
     let flags = SendFlags::from_bits(flags as u32).unwrap_or(SendFlags::empty());
     if addr.is_null() || addrlen == 0 {
         // No destination address, use connected peer
-        return socket.send(ctx, buf, len, flags).await;
+        return socket.send(buf, len, flags).await;
     }
     let addr = parse_sockaddr(addr, addrlen).await?;
-    socket.sendto(ctx, buf, len, flags, addr).await
+    socket.sendto(buf, len, flags, addr).await
 }

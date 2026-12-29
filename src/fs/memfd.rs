@@ -26,12 +26,7 @@ impl MemFd {
 
 #[async_trait]
 impl FileOps for MemFd {
-    async fn readat(
-        &mut self,
-        buf: UA,
-        count: usize,
-        offset: u64,
-    ) -> libkernel::error::Result<usize> {
+    async fn readat(&self, buf: UA, count: usize, offset: u64) -> libkernel::error::Result<usize> {
         if count == 0 {
             return Ok(0);
         }
@@ -46,12 +41,7 @@ impl FileOps for MemFd {
         Ok(read_len)
     }
 
-    async fn writeat(
-        &mut self,
-        buf: UA,
-        count: usize,
-        offset: u64,
-    ) -> libkernel::error::Result<usize> {
+    async fn writeat(&self, buf: UA, count: usize, offset: u64) -> libkernel::error::Result<usize> {
         if count == 0 {
             return Ok(0);
         }
@@ -65,13 +55,13 @@ impl FileOps for MemFd {
         Ok(count)
     }
 
-    async fn truncate(&mut self, _ctx: &FileCtx, new_size: usize) -> libkernel::error::Result<()> {
+    async fn truncate(&self, new_size: usize) -> libkernel::error::Result<()> {
         let mut data = self.data.lock().await;
         data.resize(new_size, 0);
         Ok(())
     }
 
-    async fn seek(&mut self, ctx: &mut FileCtx, pos: SeekFrom) -> libkernel::error::Result<u64> {
+    async fn seek(&self, ctx: &mut FileCtx, pos: SeekFrom) -> libkernel::error::Result<u64> {
         fn saturating_add_signed(u: u64, i: i64) -> u64 {
             if i >= 0 {
                 u.saturating_add(i as u64)
@@ -81,13 +71,13 @@ impl FileOps for MemFd {
         }
 
         let size = self.data.lock().await.len() as u64;
-        ctx.pos = match pos {
+        *ctx.pos() = match pos {
             SeekFrom::Start(x) => x,
             SeekFrom::End(x) => saturating_add_signed(size, x),
-            SeekFrom::Current(x) => saturating_add_signed(ctx.pos, x),
+            SeekFrom::Current(x) => saturating_add_signed(*ctx.pos(), x),
         };
 
-        Ok(ctx.pos)
+        Ok(*ctx.pos())
     }
 }
 

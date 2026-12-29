@@ -146,8 +146,9 @@ impl SimpleFile for ProcFdFile {
             .lock_save_irq()
             .get(Fd(self.fd))
             .ok_or(FsError::NotFound)?;
-        let (_, ctx) = &mut *fd_entry.lock().await;
-        let info_string = format!("pos: {}\nflags: {}", ctx.pos, ctx.flags.bits());
+        let mut ctx = fd_entry.ctx().await;
+        let pos = *ctx.pos();
+        let info_string = format!("pos: {}\nflags: {}", pos, ctx.flags().bits());
         if self.fd_info {
             Ok(info_string.into_bytes())
         } else {
@@ -164,8 +165,8 @@ impl SimpleFile for ProcFdFile {
                 if let Some(path) = file.path() {
                     Ok(path.to_owned())
                 } else {
-                    let (ops, _) = &*file.lock().await;
-                    ops.anonymous_name()
+                    file.ops()
+                        .anonymous_name()
                         .map(PathBuf::from)
                         .ok_or(KernelError::NotSupported)
                 }

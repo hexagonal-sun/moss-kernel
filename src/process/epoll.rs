@@ -29,7 +29,7 @@ pub struct EpollEvent {
 unsafe impl UserCopyable for EpollEvent {}
 
 pub trait EpollOps: Send + Sync {
-    fn get_epoll(&mut self) -> &mut Epoll;
+    fn get_epoll(&self) -> &Epoll;
 }
 
 pub struct Epoll {
@@ -51,7 +51,7 @@ impl Epoll {
 }
 
 impl EpollOps for Epoll {
-    fn get_epoll(&mut self) -> &mut Epoll {
+    fn get_epoll(&self) -> &Epoll {
         self
     }
 }
@@ -59,7 +59,7 @@ impl EpollOps for Epoll {
 #[async_trait::async_trait]
 impl FileOps for Epoll {
     async fn readat(
-        &mut self,
+        &self,
         _buf: libkernel::memory::address::UA,
         _count: usize,
         _offset: u64,
@@ -68,7 +68,7 @@ impl FileOps for Epoll {
     }
 
     async fn writeat(
-        &mut self,
+        &self,
         _buf: libkernel::memory::address::UA,
         _count: usize,
         _offset: u64,
@@ -76,7 +76,7 @@ impl FileOps for Epoll {
         Err(KernelError::NotSupported)
     }
 
-    fn as_epoll(&mut self) -> Option<&mut dyn EpollOps> {
+    fn as_epoll(&self) -> Option<&dyn EpollOps> {
         Some(self)
     }
 }
@@ -117,8 +117,7 @@ pub async fn sys_epoll_ctl(
         .get(fd)
         .ok_or(KernelError::BadFd)?;
 
-    let mut lock = epoll_file.lock().await;
-    let ops = &mut lock.0;
+    let ops = epoll_file.ops();
 
     let epoll = ops.as_epoll().ok_or(KernelError::InvalidValue)?.get_epoll();
 
@@ -196,8 +195,7 @@ pub async fn sys_epoll_pwait(
 
     // TODO: Real implementation should perhaps be more efficient, but this works for now.
     let mut fds_and_events = {
-        let mut lock = epoll_file.lock().await;
-        let ops = &mut lock.0;
+        let ops = epoll_file.ops();
         let epoll = ops.as_epoll().ok_or(KernelError::InvalidValue)?.get_epoll();
         let watches = epoll.watches.lock().await;
 

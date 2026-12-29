@@ -28,8 +28,8 @@ pub async fn sys_sendfile(
 
     let kbuf = KPipe::new()?;
 
-    let (reader_ops, reader_ctx) = &mut *reader.lock().await;
-    let (writer_ops, writer_ctx) = &mut *writer.lock().await;
+    let (reader_ops, reader_ctx) = (reader.ops(), &mut reader.ctx().await);
+    let (writer_ops, writer_ctx) = (writer.ops(), &mut writer.ctx().await);
 
     let mut total_written = 0;
 

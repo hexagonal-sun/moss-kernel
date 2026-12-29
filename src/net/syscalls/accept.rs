@@ -21,7 +21,7 @@ pub async fn sys_accept4(
         .get(fd)
         .ok_or(KernelError::BadFd)?;
 
-    let (ops, _ctx) = &mut *file.lock().await;
+    let ops = file.ops();
 
     let (new_socket, socket_addr) = ops
         .as_socket()

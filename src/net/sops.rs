@@ -47,30 +47,26 @@ pub trait SocketOps: Send + Sync {
     }
 
     async fn recv(
-        &mut self,
-        ctx: &mut FileCtx,
+        &self,
         buf: UA,
         count: usize,
         flags: RecvFlags,
     ) -> libkernel::error::Result<(usize, Option<SockAddr>)>;
     async fn recvfrom(
-        &mut self,
-        ctx: &mut FileCtx,
+        &self,
         buf: UA,
         count: usize,
         flags: RecvFlags,
         addr: Option<SockAddr>,
     ) -> libkernel::error::Result<(usize, Option<SockAddr>)>;
     async fn send(
-        &mut self,
-        ctx: &mut FileCtx,
+        &self,
         buf: UA,
         count: usize,
         flags: SendFlags,
     ) -> libkernel::error::Result<usize>;
     async fn sendto(
-        &mut self,
-        ctx: &mut FileCtx,
+        &self,
         buf: UA,
         count: usize,
         flags: SendFlags,
@@ -89,19 +85,23 @@ impl<T> FileOps for T
 where
     T: SocketOps,
 {
+    fn has_cursor(&self) -> bool {
+        false
+    }
+
     async fn read(
-        &mut self,
-        ctx: &mut FileCtx,
+        &self,
+        _ctx: &mut FileCtx,
         buf: UA,
         count: usize,
     ) -> libkernel::error::Result<usize> {
-        self.recv(ctx, buf, count, RecvFlags::empty())
+        self.recv(buf, count, RecvFlags::empty())
             .await
             .map(|(len, _)| len)
     }
 
     async fn readat(
-        &mut self,
+        &self,
         _buf: UA,
         _count: usize,
         _offset: u64,
@@ -110,16 +110,16 @@ where
     }
 
     async fn write(
-        &mut self,
-        ctx: &mut FileCtx,
+        &self,
+        _ctx: &mut FileCtx,
         buf: UA,
         count: usize,
     ) -> libkernel::error::Result<usize> {
-        self.send(ctx, buf, count, SendFlags::empty()).await
+        self.send(buf, count, SendFlags::empty()).await
     }
 
     async fn writeat(
-        &mut self,
+        &self,
         _buf: UA,
         _count: usize,
         _offset: u64,
@@ -127,7 +127,7 @@ where
         Err(KernelError::NotSupported)
     }
 
-    fn as_socket(&mut self) -> Option<&mut dyn SocketOps> {
+    fn as_socket(&self) -> Option<&dyn SocketOps> {
         Some(self)
     }
 }

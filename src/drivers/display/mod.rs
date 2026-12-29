@@ -2,7 +2,7 @@ use crate::drivers::fs::dev::devfs;
 use crate::drivers::init::PlatformBus;
 use crate::drivers::{CharDriver, DriverManager, OpenableDevice, ReservedMajors};
 use crate::fs::fops::FileOps;
-use crate::fs::open_file::{FileCtx, OpenFile};
+use crate::fs::open_file::OpenFile;
 use crate::kernel_driver;
 use crate::memory::uaccess::{copy_from_user_slice, copy_to_user_slice};
 use crate::sync::OnceLock;
@@ -104,12 +104,7 @@ struct FbFileOps;
 
 #[async_trait]
 impl FileOps for FbFileOps {
-    async fn readat(
-        &mut self,
-        buf: UA,
-        count: usize,
-        offset: u64,
-    ) -> libkernel::error::Result<usize> {
+    async fn readat(&self, buf: UA, count: usize, offset: u64) -> libkernel::error::Result<usize> {
         let display = system_display().ok_or(KernelError::Other("no display device"))?;
         let (width, height) = display.resolution();
         let fb_size = width * height * 4;
@@ -123,12 +118,7 @@ impl FileOps for FbFileOps {
         Ok(amount_to_read)
     }
 
-    async fn writeat(
-        &mut self,
-        buf: UA,
-        count: usize,
-        offset: u64,
-    ) -> libkernel::error::Result<usize> {
+    async fn writeat(&self, buf: UA, count: usize, offset: u64) -> libkernel::error::Result<usize> {
         let display = system_display().ok_or(KernelError::Other("no display device"))?;
         let (width, height) = display.resolution();
         let fb_size = width * height * 4;
@@ -158,12 +148,7 @@ impl FileOps for FbFileOps {
         Box::pin(async { Ok(()) })
     }
 
-    async fn ioctl(
-        &mut self,
-        _ctx: &mut FileCtx,
-        request: usize,
-        _argp: usize,
-    ) -> libkernel::error::Result<usize> {
+    async fn ioctl(&self, request: usize, _argp: usize) -> libkernel::error::Result<usize> {
         const FBIOGET_VSCREENINFO: usize = 0x4600;
         const FBIOPUT_VSCREENINFO: usize = 0x4601;
         const FBIOGET_FSCREENINFO: usize = 0x4602;

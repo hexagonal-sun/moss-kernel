@@ -26,9 +26,7 @@ pub async fn sys_truncate(ctx: &ProcessCtx, path: TUA<c_char>, new_size: usize) 
         )
         .await?;
 
-    let (ops, ctx) = &mut *file.lock().await;
-
-    ops.truncate(ctx, new_size).await.map(|_| 0)
+    file.ops().truncate(new_size).await.map(|_| 0)
 }
 
 pub async fn sys_ftruncate(ctx: &ProcessCtx, fd: Fd, new_size: usize) -> Result<usize> {
@@ -39,7 +37,5 @@ pub async fn sys_ftruncate(ctx: &ProcessCtx, fd: Fd, new_size: usize) -> Result<
         .get(fd)
         .ok_or(KernelError::BadFd)?;
 
-    let (ops, ctx) = &mut *fd.lock().await;
-
-    ops.truncate(ctx, new_size).await.map(|_| 0)
+    fd.ops().truncate(new_size).await.map(|_| 0)
 }
