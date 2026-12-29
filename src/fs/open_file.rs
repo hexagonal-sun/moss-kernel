@@ -1,19 +1,17 @@
 use super::fops::FileOps;
 use crate::{
-    kernel::kpipe::KPipe,
     process::fd_table::select::PollFlags,
     sync::{AsyncMutexGuard, Mutex},
 };
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::{
-    cmp::min,
     future,
     pin::Pin,
     sync::atomic::{AtomicU32, Ordering},
     task::Poll,
 };
 use libkernel::{
-    error::{KernelError, Result},
+    error::Result,
     fs::{Inode, OpenFlags, path::Path, pathbuf::PathBuf},
 };
 
@@ -120,21 +118,6 @@ impl OpenFile {
         }
     }
 
-    /// Creates a context with the given offset.
-    /// The file's own cursor is not locked or changed.
-    ///
-    /// Fails with `ESPIPE` if the file isn't seekable,
-    /// such as a pipe, socket or tty.
-    pub fn at_offset(&self, offset: u64) -> Result<FileCtx<'_>> {
-        if !self.ops.has_cursor() {
-            return Err(KernelError::SeekPipe);
-        }
-        Ok(FileCtx {
-            flags: self.flags(),
-            cursor: Pos::Offset(offset),
-        })
-    }
-
     pub async fn poll(
         &self,
         flags: PollFlags,
@@ -184,56 +167,5 @@ impl OpenFile {
                 Poll::Ready(Ok(flags))
             }
         })
-    }
-}
-
-/// Copies up to `count` bytes from `reader` to `writer`,
-/// advancing both contexts by the number of bytes written.
-pub async fn copy_between(
-    reader: &OpenFile,
-    reader_ctx: &mut FileCtx<'_>,
-    writer: &OpenFile,
-    writer_ctx: &mut FileCtx<'_>,
-    count: usize,
-) -> Result<usize> {
-    let kpipe = KPipe::new()?;
-    let start = *reader_ctx.pos();
-    let mut total_written = 0;
-    let mut error = None;
-
-    'copy: while total_written < count {
-        let chunk_sz = min(kpipe.capacity().get(), count - total_written);
-
-        let mut to_write = match reader.ops().splice_into(reader_ctx, &kpipe, chunk_sz).await {
-            Ok(0) => break,
-            Ok(read) => read,
-            Err(e) => {
-                error = Some(e);
-                break;
-            }
-        };
-
-        while to_write > 0 {
-            match writer.ops().splice_from(writer_ctx, &kpipe, to_write).await {
-                Ok(written) => {
-                    to_write -= written;
-                    total_written += written;
-                }
-                Err(e) => {
-                    error = Some(e);
-                    break 'copy;
-                }
-            }
-        }
-    }
-
-    // A failed write can leave the reader past bytes that never reached the
-    // output, so move it back to match what was written.
-    *reader_ctx.pos() = start + total_written as u64;
-
-    // Only fail if no bytes were transferred
-    match error {
-        Some(e) if total_written == 0 => Err(e),
-        _ => Ok(total_written),
     }
 }

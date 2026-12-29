@@ -1,9 +1,4 @@
-use crate::{
-    fs::open_file::copy_between,
-    memory::uaccess::{copy_from_user, copy_to_user},
-    process::fd_table::Fd,
-    sched::syscall_ctx::ProcessCtx,
-};
+use crate::{kernel::kpipe::KPipe, process::fd_table::Fd, sched::syscall_ctx::ProcessCtx};
 use alloc::sync::Arc;
 use libkernel::{
     error::{KernelError, Result},
@@ -14,8 +9,8 @@ pub async fn sys_sendfile(
     ctx: &ProcessCtx,
     out_fd: Fd,
     in_fd: Fd,
-    offset: TUA<u64>,
-    count: usize,
+    _offset: TUA<u64>,
+    mut count: usize,
 ) -> Result<usize> {
     let (reader, writer) = {
         let task = ctx.shared();
@@ -31,19 +26,30 @@ pub async fn sys_sendfile(
         return Err(KernelError::InvalidValue);
     }
 
-    // If the offset pointer is NULL, we use (and update) the file cursor.
-    let mut reader_ctx = if offset.is_null() {
-        reader.ctx().await
-    } else {
-        reader.at_offset(copy_from_user(offset).await?)?
-    };
-    let mut writer_ctx = writer.ctx().await;
+    let kbuf = KPipe::new()?;
 
-    let written = copy_between(&reader, &mut reader_ctx, &writer, &mut writer_ctx, count).await?;
+    let (reader_ops, reader_ctx) = (reader.ops(), &mut reader.ctx().await);
+    let (writer_ops, writer_ctx) = (writer.ops(), &mut writer.ctx().await);
 
-    if !offset.is_null() {
-        copy_to_user(offset, *reader_ctx.pos()).await?;
+    let mut total_written = 0;
+
+    while count > 0 {
+        let read = reader_ops.splice_into(reader_ctx, &kbuf, count).await?;
+
+        if read == 0 {
+            return Ok(total_written);
+        }
+
+        let mut to_write = read;
+
+        while to_write > 0 {
+            let written = writer_ops.splice_from(writer_ctx, &kbuf, to_write).await?;
+            to_write -= written;
+            total_written += written;
+        }
+
+        count -= read;
     }
 
-    Ok(written)
+    Ok(total_written)
 }
